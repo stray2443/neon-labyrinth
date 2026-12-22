@@ -185,22 +185,50 @@ def decode_save(text):
         return None
 
 
+_anticheat_wiped = False    # флаг: прошлый сейв стёрт античитом (показ в меню)
+
+
+def _save_path():
+    return os.path.join(data_dir(), SAVE_FILE)
+
+
+def _wipe_save(path):
+    """античит: подделанный сейв стирается с диска."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def load_save():
+    global _anticheat_wiped
     default = {"hiscore": 0, "credits": 0,
                "upgrades": {k: 0 for k, _, _ in UPGRADES}}
+    path = _save_path()
     try:
-        with open(os.path.join(data_dir(), SAVE_FILE), "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             raw_text = f.read().strip()
         if raw_text.startswith("{"):
             raw = json.loads(raw_text)       # старый открытый формат — мигрируем
         else:
             raw = decode_save(raw_text)
         if not isinstance(raw, dict):
-            return default                   # битый/подделанный сейв = чистый старт
-        return {"hiscore": int(raw.get("hiscore", 0)),
-                "credits": int(raw.get("credits", 0)),
-                "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
-                             for k, _, _ in UPGRADES}}
+            if raw_text:
+                _wipe_save(path)             # подделка/битый файл — стираем
+                _anticheat_wiped = True
+            return default
+        d = {"hiscore": int(raw.get("hiscore", 0)),
+             "credits": int(raw.get("credits", 0)),
+             "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
+                          for k, _, _ in UPGRADES}}
+        # здравый смысл: невозможные значения = читерский сейв, стираем
+        if (d["hiscore"] < 0 or d["hiscore"] > 10_000_000 or
+                d["credits"] < 0 or d["credits"] > 1_000_000 or
+                any(v < 0 or v > MAX_UPGRADE for v in d["upgrades"].values())):
+            _wipe_save(path)
+            _anticheat_wiped = True
+            return default
+        return d
     except Exception:
         return default
 
@@ -939,6 +967,8 @@ def main():
     frame = 0
 
     def new_game(level=1):
+        global _anticheat_wiped
+        _anticheat_wiped = False    # новый забег — предупреждение в меню больше не нужно
         st = player_stats(data)
         g = {
             "level": level,
@@ -1801,6 +1831,10 @@ def main():
             view.blit(title, title.get_rect(center=(W // 2, 86)))
             sub = font_mid.render("3D-ШУТЕР В НЕОНОВОМ ЛАБИРИНТЕ", True, MAGENTA)
             view.blit(sub, sub.get_rect(center=(W // 2, 136)))
+            if _anticheat_wiped:
+                warn = font_mid.render("СОХРАНЕНИЕ СТЁРТО: ОБНАРУЖЕНА ПОДДЕЛКА",
+                                       True, RED)
+                view.blit(warn, warn.get_rect(center=(W // 2, 162)))
 
             labels = ["НАЧАТЬ ИГРУ",
                       "ПРОКАЧКА",
