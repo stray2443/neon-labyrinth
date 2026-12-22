@@ -163,7 +163,9 @@ def _save_key():
     Это защита от простого редактирования файла («накрутить статы»
     блокнотом), а не криптография от взлома кода игры.
     """
-    return hashlib.sha256(b"NEON-LABYRINT::SAVE-KEY::" + VERSION.encode()).digest()
+    # ВАЖНО: ключ НЕ должен зависеть от VERSION игры — иначе при повышении
+    # версии сейв игрока станет нечитаемым и античит его сотрёт.
+    return hashlib.sha256(b"NEON-LABYRINT::SAVE-KEY::").digest()
 
 
 def _xor(data, key):
