@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON LABIRINT — концепт новых иконок</title>
+<style>
+  :root{
+    --bg:#08091a; --panel:#0d1026; --line:#1c2347;
+    --cyan:#50e6ff; --magenta:#ff50b4; --green:#6eff8c; --yellow:#ffdc5a;
+    --red:#ff4646; --purple:#aa6eff; --dim:#7a86b8; --white:#ebebf5;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 50% -10%, #101433 0%, var(--bg) 60%);
+       color:var(--white);font-family:"Segoe UI",Arial,sans-serif;padding:32px 24px 48px}
+  h1{font-size:30px;letter-spacing:4px;margin:0 0 6px;color:var(--cyan);
+     text-shadow:0 0 12px rgba(80,230,255,.8),0 0 32px rgba(80,230,255,.35)}
+  .sub{color:var(--dim);font-size:14px;margin:0 0 28px;max-width:760px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;max-width:1080px}
+  .card{background:linear-gradient(180deg,#0e1229 0%,#0a0d20 100%);border:1px solid var(--line);
+        border-radius:12px;padding:18px 10px 14px;text-align:center;position:relative;overflow:hidden}
+  .card:before{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+        background:linear-gradient(90deg,transparent,var(--cyan),transparent);opacity:.5}
+  .card svg{display:block;margin:0 auto 10px;filter:drop-shadow(0 0 6px rgba(80,230,255,.45))}
+  .name{font-size:14px;font-weight:700;letter-spacing:1px}
+  .hint{font-size:11px;color:var(--dim);margin-top:3px}
+  .tag{display:inline-block;margin-top:8px;font-size:10px;letter-spacing:1px;color:var(--magenta);
+       border:1px solid rgba(255,80,180,.4);border-radius:20px;padding:2px 10px}
+  h2{font-size:16px;letter-spacing:3px;color:var(--yellow);margin:34px 0 12px;
+     text-shadow:0 0 10px rgba(255,220,90,.5)}
+  .note{margin-top:30px;font-size:13px;color:var(--dim);max-width:760px;line-height:1.6}
+</style>
+</head>
+<body>
+<h1>NEON LABIRINT</h1>
+<p class="sub">Концепт новых иконок интерфейса: единый стиль — тонкие неоновые контуры на тёмном
+фарфоре, свечение в цвет функции. Палитра игры: циан, фуксия, зелёный, жёлтый, красный, пурпур.
+Каждую иконку потом можно растеризовать в PNG и встроить в игру (как уже сделано с твоими SVG).</p>
+
+<h2>МЕНЮ И УПРАВЛЕНИЕ</h2>
+<div class="grid">
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#50e6ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M24 18 L46 32 L24 46 Z" fill="rgba(80,230,255,.18)"/>
+      <circle cx="32" cy="32" r="26" stroke="rgba(80,230,255,.35)" stroke-width="2"/>
+    </svg>
+    <div class="name" style="color:var(--cyan)">ИГРАТЬ</div>
+    <div class="hint">старт забега</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#aa6eff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 12 L32 40" />
+      <path d="M20 24 L32 12 L44 24" />
+      <path d="M16 50 L48 50" stroke="rgba(170,110,255,.6)"/>
+      <path d="M22 44 L42 44" stroke="rgba(170,110,255,.35)"/>
+    </svg>
+    <div class="name" style="color:var(--purple)">ПРОКАЧКА</div>
+    <div class="hint">апгрейды за кредиты</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#6eff8c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M24 12 H12 V24"/><path d="M40 12 H52 V24"/>
+      <path d="M52 40 V52 H40"/><path d="M24 52 H12 V40"/>
+      <rect x="24" y="24" width="16" height="16" rx="3" fill="rgba(110,255,140,.2)"/>
+    </svg>
+    <div class="name" style="color:var(--green)">ЭКРАН ВКЛ</div>
+    <div class="hint">полный экран (F11)</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff4646" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 24 V12 H24"/><path d="M52 24 V12 H40"/>
+      <path d="M40 52 H52 V40"/><path d="M24 52 H12 V40"/>
+      <rect x="26" y="26" width="12" height="12" rx="2" fill="rgba(255,70,70,.2)"/>
+    </svg>
+    <div class="name" style="color:var(--red)">ЭКРАН ВЫКЛ</div>
+    <div class="hint">оконный режим</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ffdc5a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 26 H22 L34 16 V48 L22 38 H14 Z" fill="rgba(255,220,90,.18)"/>
+      <path d="M40 24 Q46 32 40 40"/><path d="M46 19 Q54 32 46 45" stroke="rgba(255,220,90,.55)"/>
+    </svg>
+    <div class="name" style="color:var(--yellow)">ЗВУК ВКЛ</div>
+    <div class="hint">звук включён</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#7a86b8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 26 H22 L34 16 V48 L22 38 H14 Z" fill="rgba(122,134,184,.15)"/>
+      <path d="M40 24 L52 40"/><path d="M52 24 L40 40"/>
+    </svg>
+    <div class="name" style="color:var(--dim)">ЗВУК ВЫКЛ</div>
+    <div class="hint">без звука</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff50b4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M38 12 H16 V52 H38"/><path d="M28 32 H52"/><path d="M44 24 L52 32 L44 40"/>
+    </svg>
+    <div class="name" style="color:var(--magenta)">ВЫХОД</div>
+    <div class="hint">закрыть игру</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ebebf5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="12" y="20" width="40" height="24" rx="5" fill="rgba(235,235,245,.08)"/>
+      <text x="32" y="37" font-family="Arial" font-size="13" font-weight="bold" fill="#ebebf5" stroke="none" text-anchor="middle">ESC</text>
+    </svg>
+    <div class="name" style="color:var(--white)">КЛАВИША ESC</div>
+    <div class="hint">пауза / отмена</div>
+  </div>
+</div>
+
+<h2>СЧЁТ И ВАЛЮТА</h2>
+<div class="grid">
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ffdc5a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="32" cy="32" r="20" fill="rgba(255,220,90,.15)"/>
+      <circle cx="32" cy="32" r="13" stroke="rgba(255,220,90,.55)" stroke-width="2"/>
+      <path d="M32 25 V39 M28 29 H36 M28 35 H36" stroke-width="2.5"/>
+    </svg>
+    <div class="name" style="color:var(--yellow)">КРЕДИТЫ</div>
+    <div class="hint">валюта прокачки</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#50e6ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 10 L37 26 L54 32 L37 38 L32 54 L27 38 L10 32 L27 26 Z" fill="rgba(80,230,255,.18)"/>
+    </svg>
+    <div class="name" style="color:var(--cyan)">СЧЁТ</div>
+    <div class="hint">очки забега</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ffdc5a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 14 H44 L40 34 Q38 42 32 42 Q26 42 24 34 Z" fill="rgba(255,220,90,.15)"/>
+      <path d="M20 18 Q12 20 14 28 Q16 34 24 34"/><path d="M44 18 Q52 20 50 28 Q48 34 40 34"/>
+      <path d="M32 42 V50"/><path d="M24 52 H40"/>
+    </svg>
+    <div class="name" style="color:var(--yellow)">РЕКОРД</div>
+    <div class="hint">лучший счёт</div>
+  </div>
+</div>
+
+<h2>ИГРОВЫЕ ПРЕДМЕТЫ И ВРАГИ</h2>
+<div class="grid">
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#6eff8c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="12" y="12" width="40" height="40" rx="8" fill="rgba(110,255,140,.12)"/>
+      <path d="M32 22 V42 M22 32 H42" stroke-width="5"/>
+    </svg>
+    <div class="name" style="color:var(--green)">АПТЕЧКА</div>
+    <div class="hint">+20 HP</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ffdc5a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M26 14 Q32 8 38 14 V34 H26 Z" fill="rgba(255,220,90,.18)"/>
+      <rect x="26" y="34" width="12" height="16" rx="2"/>
+      <path d="M26 40 H38" stroke="rgba(255,220,90,.55)"/>
+    </svg>
+    <div class="name" style="color:var(--yellow)">ПАТРОНЫ</div>
+    <div class="hint">боезапас</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#50e6ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 8 L46 32 L32 56 L18 32 Z" fill="rgba(80,230,255,.18)"/>
+      <path d="M32 18 L40 32 L32 46 L24 32 Z" stroke="rgba(80,230,255,.55)" stroke-width="2"/>
+      <circle cx="32" cy="32" r="3" fill="#ebebf5" stroke="none"/>
+    </svg>
+    <div class="name" style="color:var(--cyan)">ЭНЕРГОЯЧЕЙКА</div>
+    <div class="hint">собрать все</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#6eff8c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="32" cy="32" r="18"/>
+      <circle cx="32" cy="32" r="10" stroke="rgba(110,255,140,.55)" stroke-width="2"/>
+      <circle cx="32" cy="32" r="3" fill="#6eff8c" stroke="none"/>
+    </svg>
+    <div class="name" style="color:var(--green)">ПОРТАЛ</div>
+    <div class="hint">выход на уровень</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff4646" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 6 L38 14 L48 12 L48 22 L58 26 L52 34 L58 42 L48 44 L48 54 L38 52 L32 60 L26 52 L16 54 L16 44 L6 42 L12 34 L6 26 L16 22 L16 12 L26 14 Z" fill="rgba(255,70,70,.14)" transform="scale(0.86) translate(5 5)"/>
+      <circle cx="32" cy="32" r="7" stroke="#ffdc5a"/>
+    </svg>
+    <div class="name" style="color:var(--red)">БОСС</div>
+    <div class="hint">каждые 10 уровней</div>
+  </div>
+
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff50b4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="32" cy="34" r="12" fill="rgba(255,80,180,.18)"/>
+      <path d="M32 22 L36 12 M20 26 L12 18 M44 26 L52 18 M18 42 L10 48 M46 42 L54 48"/>
+      <circle cx="28" cy="32" r="2.5" fill="#ebebf5" stroke="none"/><circle cx="36" cy="32" r="2.5" fill="#ebebf5" stroke="none"/>
+    </svg>
+    <div class="name" style="color:var(--magenta)">ВРАГ</div>
+    <div class="hint">ползун / стрелок</div>
+  </div>
+</div>
+
+<p class="note">Это концепт: estilo и геометрия подобраны под текущий неон-стиль игры (тонкие
+контурные иконки со свечением, как в Wolfenstein-эстетике + cyberpunk). Если нравится — скажи,
+и я растеризую выбранные иконки в PNG 96×96 и встрою их в меню, HUD и магазин вместо/рядом
+с текущими. Можно также смешать: твои старые SVG для кнопок + новые для предметов.</p>
+</body>
+</html>

@@ -406,6 +406,13 @@ def base_sprite(kind):
         pygame.draw.circle(s, GREEN, (24, 24), 20, 4)
         pygame.draw.circle(s, (180, 255, 200), (24, 24), 12, 2)
         pygame.draw.circle(s, GREEN, (24, 24), 6)
+    elif kind == "portal_locked":
+        # запечатанный портал: красные кольца + крест «запрет»
+        pygame.draw.circle(s, RED, (24, 24), 20, 4)
+        pygame.draw.circle(s, (255, 150, 140), (24, 24), 12, 2)
+        pygame.draw.circle(s, (90, 20, 20), (24, 24), 6)
+        pygame.draw.line(s, RED, (15, 15), (33, 33), 3)
+        pygame.draw.line(s, RED, (33, 15), (15, 33), 3)
     elif kind == "bullet":
         pygame.draw.circle(s, RED, (24, 24), 10)
         pygame.draw.circle(s, (255, 200, 200), (24, 24), 5)
@@ -1515,8 +1522,12 @@ def main():
                             math.sin(it["bob"] * 3) * 3))
         for b in rg.get("bullets", []):
             sprites.append((b["x"], b["y"], "bullet", 0.35, 0.0))
-        pcol = GREEN if rg["cells_got"] >= rg["cells_need"] else (120, 60, 60)
-        sprites.append((rg["portal"][0], rg["portal"][1], "portal",
+        # портал зелёный только когда открыт; иначе (ячейки не собраны или
+        # жив босс) — красный запечатанный
+        p_open = rg["cells_got"] >= rg["cells_need"] and \
+            not any(en["kind"] == "boss" for en in rg["enemies"])
+        sprites.append((rg["portal"][0], rg["portal"][1],
+                        "portal" if p_open else "portal_locked",
                         1.3 + 0.12 * math.sin(t * 4), 0.0))
 
         inv_det = 1.0 / (plane_x * dy - dx * plane_y)
@@ -1635,7 +1646,10 @@ def main():
                                         int((it["y"] - g["py"] + rad) * cell_px)), 2)
             pd = math.hypot(g["portal"][0] - g["px"], g["portal"][1] - g["py"])
             if pd < 14:
-                pygame.draw.rect(mpanel, GREEN if g["cells_got"] >= g["cells_need"]
+                pygame.draw.rect(mpanel,
+                                 GREEN if (g["cells_got"] >= g["cells_need"] and
+                                           not any(en["kind"] == "boss"
+                                                   for en in g["enemies"]))
                                  else (110, 60, 60),
                                  (int((g["portal"][0] - g["px"] + rad) * cell_px) - 2,
                                   int((g["portal"][1] - g["py"] + rad) * cell_px) - 2, 5, 5))
