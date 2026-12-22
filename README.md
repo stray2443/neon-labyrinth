@@ -9,7 +9,7 @@
 
 ```
 pip install pygame-ce
-python3 Neon_Labyrinth-V1.0.py
+python3 Neon_Labyrinth-V1.1.py
 ```
 
 На Linux Mint / Ubuntu (защита системного Python):
@@ -30,6 +30,8 @@ python3 -m pip install --user --break-system-packages pygame-ce
 ## Геймплей
 
 Собери энергоячейки — откроется портал и начнётся следующий уровень.
+Каждые 10 уровней уровень охраняет **босс**: пока он жив, портал запечатан,
+а над ареной висит его полоса здоровья. С босса всегда падают аптечка и патроны.
 За убийства и ячейки капают кредиты: трать их на прокачки в главном меню
 (здоровье, урон, скорострельность, скорость, боезапас).
 Рекорд, кредиты и прокачки сохраняются в `neon_labyrinth_save.json` рядом с игрой.
@@ -37,9 +39,9 @@ python3 -m pip install --user --break-system-packages pygame-ce
 ## Сборка исполняемого файла
 
 ```
-pyinstaller --onefile --windowed Neon_Labyrinth-V1.0.py
+pyinstaller --onefile --windowed Neon_Labyrinth-V1.1.py
 ```
 
 ## Версия
 
-v1.0
+v1.1

@@ -5,7 +5,7 @@ NEON LABIRINT — v1.1
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
 ОБ ИГРЕ:
-    Ты — хакер, запертый в неоновом цифровом лабиринте. Кажд levels нужно собрать
+    Ты — хакер, запертый в неоновом цифровом лабиринте. На каждом уровне нужно собрать
     все энергоячейки, чтобы активировать портал, и уйти на следующий уровень.
     Враги патрулируют коридоры: один ползают и бьют вблизи, другие стреляют издалека.
     Каждые 10 уровней уровень охраняет БОСС. Лабиринт генерируется заново и растёт.
@@ -22,7 +22,7 @@ NEON LABIRINT — v1.1
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.0.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.1.py
 """
 
 import os
@@ -40,7 +40,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.0"             # версия игры
+VERSION = "1.1"             # версия игры
 SW, SH = 240, 150          # внутреннее (ретро) разрешение
 SCALE = 4                  # 240*4 x 150*4 = 960x600
 W, H = SW * SCALE, SH * SCALE
@@ -55,6 +55,7 @@ _SHOP_TEST = os.environ.get("NEON_SHOP_TEST", "0") == "1"
 _SHOT = os.environ.get("NEON_SHOT", "0") == "1"   # скриншоты для визуальной проверки
 _UI_SHOT = os.environ.get("NEON_UI_SHOT", "0") == "1"   # скриншоты меню
 _UI_SHOP = os.environ.get("NEON_UI_SHOP", "0") == "1"   # скриншоты магазина
+_BOSS_TEST = os.environ.get("NEON_BOSS_TEST", "0") == "1"  # автотест боссов
 
 # ---------- цвета ----------
 BG      = (8, 8, 18)
@@ -178,6 +179,7 @@ ENEMY_STATS = {
     "crawler": {"hp": 2, "speed": 1.7, "dmg": 12, "r": 0.30, "points": 100},
     "shooter": {"hp": 3, "speed": 0.9, "dmg": 10, "r": 0.30, "points": 150},
     "brute":   {"hp": 6, "speed": 1.1, "dmg": 22, "r": 0.42, "points": 300},
+    "boss":    {"hp": 30, "speed": 1.3, "dmg": 30, "r": 0.55, "points": 1000},
 }
 
 
@@ -263,6 +265,24 @@ def gen_level(level):
             "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
             "shoot_t": random.uniform(1.0, 2.5), "atk_t": 0.0,
         })
+
+    # босс на каждом 10-м уровне: пока жив, портал заблокирован
+    if level % 10 == 0:
+        used = set(cand[:need]) | set(cand2[:n_en])
+        cand3 = [f for f in floors
+                 if dist[f[1]][f[0]] > 8 and f != far and f not in used]
+        if not cand3:
+            cand3 = [f for f in floors if f != far and f not in used]
+        if cand3:
+            bx, by = random.choice(cand3)
+            bhp = 24 + 6 * (level // 10)      # 30 HP на 10-м, 36 на 20-м...
+            enemies.append({
+                "kind": "boss", "x": bx + 0.5, "y": by + 0.5,
+                "hp": bhp, "max_hp": bhp,
+                "alert": False, "wt": random.uniform(0, 6),
+                "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
+                "shoot_t": random.uniform(1.0, 2.0), "atk_t": 0.0,
+            })
 
     return {
         "grid": grid, "gw": gw, "gh": gh,
@@ -357,6 +377,18 @@ def base_sprite(kind):
         pygame.draw.polygon(s, RED, pts)
         pygame.draw.polygon(s, (120, 20, 20), pts, 3)
         pygame.draw.circle(s, YELLOW, (24, 24), 5)
+    elif kind == "boss":
+        # босс: восьмиугольная броня, шипы и светящееся ядро
+        for a in [i * math.pi / 4 for i in range(8)]:
+            pygame.draw.line(s, (255, 140, 60),
+                             (24 + math.cos(a) * 13, 24 + math.sin(a) * 13),
+                             (24 + math.cos(a) * 23, 24 + math.sin(a) * 23), 3)
+        pts = [(24 + math.cos(a) * 19, 24 + math.sin(a) * 19)
+               for a in [i * math.pi / 4 + 0.4 for i in range(8)]]
+        pygame.draw.polygon(s, (150, 30, 40), pts)
+        pygame.draw.polygon(s, (255, 90, 60), pts, 2)
+        pygame.draw.circle(s, YELLOW, (24, 24), 7)
+        pygame.draw.circle(s, WHITE, (24, 24), 3)
     elif kind == "cell":
         pygame.draw.polygon(s, CYAN, [(24, 6), (40, 24), (24, 42), (8, 24)])
         pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
@@ -841,13 +873,27 @@ def main():
         state = "shop"
     else:
         state = "menu"
+
+    if _BOSS_TEST:
+        # автотест: боссы появляются только на уровнях, кратных 10,
+        # и с каждым десятком уровня становятся крепче
+        ok = True
+        if any(e["kind"] == "boss" for e in gen_level(9)["enemies"]):
+            ok = False
+        b10 = [e for e in gen_level(10)["enemies"] if e["kind"] == "boss"]
+        b20 = [e for e in gen_level(20)["enemies"] if e["kind"] == "boss"]
+        if len(b10) != 1 or len(b20) != 1 \
+                or b20[0]["max_hp"] <= b10[0]["max_hp"]:
+            ok = False
+        print(f"BOSS_CHECK: {'OK' if ok else 'FAIL'}")
+
     paused = False
     frame = 0
 
-    def new_game():
+    def new_game(level=1):
         st = player_stats(data)
         g = {
-            "level": 1,
+            "level": level,
             "px": 1.5, "py": 1.5, "ang": 0.0,
             "hp": float(st["max_hp"]), "max_hp": st["max_hp"],
             "ammo": st["ammo"],
@@ -862,10 +908,15 @@ def main():
             "particles": [],
             "visited": set(),
         }
-        g.update(gen_level(1))
+        g.update(gen_level(level))
         return g
 
     g = new_game()
+    # тестовый хук: старт сразу с указанного уровня (NEON_TEST_LEVEL=10)
+    if _TEST and os.environ.get("NEON_TEST_LEVEL", "0").isdigit():
+        _tl = int(os.environ.get("NEON_TEST_LEVEL", "0"))
+        if _tl > 0:
+            g = new_game(_tl)
 
     # демо-камера для фона меню: отдельный экземпляр игры, камера которого
     # медленно вращается по лабиринту. Враги убраны — фон спокойный.
@@ -990,6 +1041,14 @@ def main():
                 elif r < 0.47:
                     g["cells"].append({"x": best["x"], "y": best["y"],
                                        "kind": "health", "bob": 0.0})
+                if best["kind"] == "boss":
+                    # с босса всегда падают аптечка и боезапас
+                    g["cells"].append({"x": best["x"], "y": best["y"],
+                                       "kind": "health", "bob": 0.0})
+                    g["cells"].append({"x": best["x"] + 0.25, "y": best["y"],
+                                       "kind": "ammo", "bob": 0.0})
+                    g["banner"], g["banner_t"] = "БОСС ПОВЕРЖЕН!", 3.0
+                    g["shake"] = 10.0
 
     def spawn_sparks(x, y, color, n=8):
         # экранная позиция цели → искры в 2D поверх сцены
@@ -1264,15 +1323,20 @@ def main():
                             en["x"] = nx2
                         if walkable(grid, en["x"], ny2, st["r"]):
                             en["y"] = ny2
-                    if en["kind"] == "shooter":
+                    if en["kind"] == "shooter" or en["kind"] == "boss":
                         en["shoot_t"] -= dt
                         if en["shoot_t"] <= 0 and d < 10:
-                            en["shoot_t"] = random.uniform(1.8, 2.6)
-                            sp = 3.6
+                            if en["kind"] == "shooter":
+                                en["shoot_t"] = random.uniform(1.8, 2.6)
+                                sp = 3.6
+                            else:                  # босс стреляет чаще и быстрее
+                                en["shoot_t"] = random.uniform(0.8, 1.3)
+                                sp = 4.4
                             g.setdefault("bullets", []).append(
                                 {"x": ex, "y": ey, "vx": tx * sp, "vy": ty * sp})
                             snd["eshoot"].play()
-                    else:
+                    if en["kind"] != "shooter":
+                        # ближний бой: ползуны, брандшпунты и босс
                         en["atk_t"] -= dt
                         if d < 0.62 and en["atk_t"] <= 0:
                             en["atk_t"] = 0.9
@@ -1309,7 +1373,9 @@ def main():
             g["bullets"] = [b for b in g.get("bullets", []) if not b.get("dead")]
 
             # ----- подъём предметов -----
-            portal_open = g["cells_got"] >= g["cells_need"]
+            boss_alive = any(en["kind"] == "boss" for en in g["enemies"])
+            # портал заблокирован, пока жив босс (уровни, кратные 10)
+            portal_open = g["cells_got"] >= g["cells_need"] and not boss_alive
             for it in list(g["cells"]):
                 it["bob"] += dt
                 d = math.hypot(it["x"] - g["px"], it["y"] - g["py"])
@@ -1321,8 +1387,12 @@ def main():
                         g["credits"] += 25          # кредиты за ячейку
                         snd["pickup"].play()
                         if g["cells_got"] >= g["cells_need"]:
-                            g["banner"], g["banner_t"] = "ПОРТАЛ ОТКРЫТ!", 2.5
-                            snd["portal"].play()
+                            if boss_alive:
+                                g["banner"], g["banner_t"] = \
+                                    "ЯЧЕЙКИ СОБРАНЫ — НО БОСС ХРАНИТ ПОРТАЛ!", 3.0
+                            else:
+                                g["banner"], g["banner_t"] = "ПОРТАЛ ОТКРЫТ!", 2.5
+                                snd["portal"].play()
                         else:
                             g["banner"] = f"ЯЧЕЙКА {g['cells_got']}/{g['cells_need']}"
                             g["banner_t"] = 1.5
@@ -1438,7 +1508,8 @@ def main():
         # ----- спрайты (биллборды) -----
         sprites = []
         for en in rg["enemies"]:
-            sprites.append((en["x"], en["y"], en["kind"], 1.0, 0.0))
+            sprites.append((en["x"], en["y"], en["kind"],
+                            1.7 if en["kind"] == "boss" else 1.0, 0.0))
         for it in rg["cells"]:
             sprites.append((it["x"], it["y"], it["kind"], 0.7,
                             math.sin(it["bob"] * 3) * 3))
@@ -1586,11 +1657,15 @@ def main():
             view.blit(mpanel, (mx0, my0))
 
             # левая панель: уровень и прогресс ячеек
-            portal_open = g["cells_got"] >= g["cells_need"]
+            boss_alive = any(en["kind"] == "boss" for en in g["enemies"])
+            portal_open = g["cells_got"] >= g["cells_need"] and not boss_alive
             view.blit(font_mid.render(f"УРОВЕНЬ {g['level']}", True, WHITE), (26, 20))
             if portal_open:
                 c = GREEN if int(t * 3) % 2 == 0 else WHITE
                 view.blit(font_sml.render("ВСЕ ЯЧЕЙКИ СОБРАНЫ", True, c), (26, 50))
+            elif boss_alive and g["cells_got"] >= g["cells_need"]:
+                view.blit(font_sml.render("УБЕЙ БОССА — ПОРТАЛ ЗАБЛОКИРОВАН",
+                                          True, RED), (26, 50))
             else:
                 view.blit(font_sml.render(
                     f"ЯЧЕЙКИ: {g['cells_got']} / {g['cells_need']}", True, CYAN),
@@ -1602,6 +1677,23 @@ def main():
                                  (GREEN if portal_open else CYAN)
                                  if i < g["cells_got"] else (28, 32, 52),
                                  (26 + i * (seg + 3), 76, seg, 10), border_radius=3)
+            # полоса здоровья босса (сверху по центру)
+            boss = next((en for en in g["enemies"] if en["kind"] == "boss"), None)
+            if boss:
+                bw, bh = 340, 16
+                bx0 = (W - bw) // 2
+                frac = max(0.0, boss["hp"] / boss["max_hp"])
+                pygame.draw.rect(view, (26, 8, 14), (bx0, 56, bw, bh),
+                                 border_radius=4)
+                if frac > 0:
+                    pygame.draw.rect(view, (255, 60, 50),
+                                     (bx0 + 2, 58, int((bw - 4) * frac),
+                                      bh - 4), border_radius=3)
+                pygame.draw.rect(view, (255, 130, 100), (bx0, 56, bw, bh), 2,
+                                 border_radius=4)
+                bt = font_sml.render(
+                    f"БОСС  {max(0, boss['hp'])} / {boss['max_hp']}", True, WHITE)
+                view.blit(bt, bt.get_rect(midbottom=(W // 2, 54)))
             view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (26, 118))
             draw_coin(view, 33, 142, 6)
             view.blit(font_sml.render(f"Кредиты: {g['credits']}", True, YELLOW),
