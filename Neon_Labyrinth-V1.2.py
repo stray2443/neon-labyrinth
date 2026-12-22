@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NEON LABIRINT — v1.1
+NEON LABIRINT — v1.2
 3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
@@ -8,7 +8,10 @@ NEON LABIRINT — v1.1
     Ты — хакер, запертый в неоновом цифровом лабиринте. На каждом уровне нужно собрать
     все энергоячейки, чтобы активировать портал, и уйти на следующий уровень.
     Враги патрулируют коридоры: один ползают и бьют вблизи, другие стреляют издалека.
-    Каждые 10 уровней уровень охраняет БОСС. Лабиринт генерируется заново и растёт.
+    Каждые 10 уровней уровень охраняет БОСС (страж → охотник → титан, цикл).
+    С v1.2: личные уровни игрока (опыт за убийства/ячейки/уровни), новые враги
+    (камикадзе, снайпер, делитель), иконки интерфейса и полоса опыта в HUD.
+    Лабиринт генерируется заново и растёт.
     За убийства и ячейки дают кредиты — трать их в МЕНЮ → ПРОКАЧКА
     (здоровье, урон, скорострельность, скорость, боезапас). Прокачка сохраняется.
 
@@ -22,7 +25,7 @@ NEON LABIRINT — v1.1
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.1.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.2.py
 """
 
 import os
@@ -41,7 +44,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.1"             # версия игры
+VERSION = "1.2"             # версия игры
 SW, SH = 240, 150          # внутреннее (ретро) разрешение
 SCALE = 4                  # 240*4 x 150*4 = 960x600
 W, H = SW * SCALE, SH * SCALE
@@ -135,13 +138,15 @@ def upgrade_cost(level):
 
 
 def player_stats(data):
-    """Боевые характеристики игрока с учётом купленных прокачек."""
+    """Боевые характеристики игрока с учётом прокачек и уровня игрока (v1.2)."""
     u = data.get("upgrades", {})
+    pl = max(1, int(data.get("p_level", 1)))
     return {
-        "max_hp": 100 + 20 * u.get("max_hp", 0),
-        "dmg":    1 + u.get("damage", 0),
+        # каждый уровень: +3 макс. HP; каждый 3-й: +1 урон; каждый 5-й: +5% скорость
+        "max_hp": 100 + 20 * u.get("max_hp", 0) + 3 * (pl - 1),
+        "dmg":    1 + u.get("damage", 0) + (pl - 1) // 3,
         "cool":   max(0.10, 0.28 * (0.92 ** u.get("firerate", 0))),
-        "spd":    2.7 + 0.15 * u.get("speed", 0),
+        "spd":    (2.7 + 0.15 * u.get("speed", 0)) * (1 + 0.05 * (pl // 5)),
         "ammo":   24 + 6 * u.get("ammo", 0),
     }
 
@@ -203,7 +208,8 @@ def _wipe_save(path):
 def load_save():
     global _anticheat_wiped
     default = {"hiscore": 0, "credits": 0,
-               "upgrades": {k: 0 for k, _, _ in UPGRADES}}
+               "upgrades": {k: 0 for k, _, _ in UPGRADES},
+               "p_level": 1, "p_xp": 0}
     path = _save_path()
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -220,10 +226,13 @@ def load_save():
         d = {"hiscore": int(raw.get("hiscore", 0)),
              "credits": int(raw.get("credits", 0)),
              "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
-                          for k, _, _ in UPGRADES}}
+                          for k, _, _ in UPGRADES},
+             "p_level": int(raw.get("p_level", 1)),
+             "p_xp": int(raw.get("p_xp", 0))}
         # здравый смысл: невозможные значения = читерский сейв, стираем
         if (d["hiscore"] < 0 or d["hiscore"] > 10_000_000 or
                 d["credits"] < 0 or d["credits"] > 1_000_000 or
+                not (1 <= d["p_level"] <= 999) or d["p_xp"] < 0 or
                 any(v < 0 or v > MAX_UPGRADE for v in d["upgrades"].values())):
             _wipe_save(path)
             _anticheat_wiped = True
@@ -245,10 +254,19 @@ def save_save(data):
 
 # ---------- генерация уровня ----------
 ENEMY_STATS = {
-    "crawler": {"hp": 2, "speed": 1.7, "dmg": 12, "r": 0.30, "points": 100},
-    "shooter": {"hp": 3, "speed": 0.9, "dmg": 10, "r": 0.30, "points": 150},
-    "brute":   {"hp": 6, "speed": 1.1, "dmg": 22, "r": 0.42, "points": 300},
-    "boss":    {"hp": 30, "speed": 1.3, "dmg": 30, "r": 0.55, "points": 1000},
+    "crawler": {"hp": 2, "speed": 1.7, "dmg": 12, "r": 0.30, "points": 100, "xp": 10},
+    "shooter": {"hp": 3, "speed": 0.9, "dmg": 10, "r": 0.30, "points": 150, "xp": 15},
+    "brute":   {"hp": 6, "speed": 1.1, "dmg": 22, "r": 0.42, "points": 300, "xp": 30},
+    "kamikaze": {"hp": 2, "speed": 2.3, "dmg": 26, "r": 0.30, "points": 150, "xp": 15},
+    "sniper":  {"hp": 3, "speed": 0.7, "dmg": 14, "r": 0.30, "points": 200, "xp": 20},
+    "splitter": {"hp": 4, "speed": 1.2, "dmg": 10, "r": 0.34, "points": 180, "xp": 20},
+    "boss":    {"hp": 30, "speed": 1.3, "dmg": 30, "r": 0.55, "points": 1000, "xp": 200},
+}
+# вариации боссов: страж (10 ур.) → охотник (20) → титан (30), цикл с ростом HP
+BOSS_VARIANTS = {
+    "guardian": {},
+    "hunter": {"speed": 1.8, "dmg": 26, "points": 1200},
+    "titan":  {"speed": 0.9, "dmg": 34, "points": 1500},
 }
 
 
@@ -322,6 +340,12 @@ def gen_level(level):
         r = random.random()
         if level >= 3 and r < 0.15:
             kind = "brute"
+        elif level >= 4 and r < 0.27:
+            kind = "kamikaze"
+        elif level >= 5 and r < 0.39:
+            kind = "sniper"
+        elif level >= 6 and r < 0.51:
+            kind = "splitter"
         elif r < min(0.5, 0.12 + 0.07 * level):
             kind = "shooter"
         else:
@@ -344,13 +368,16 @@ def gen_level(level):
             cand3 = [f for f in floors if f != far and f not in used]
         if cand3:
             bx, by = random.choice(cand3)
-            bhp = 24 + 6 * (level // 10)      # 30 HP на 10-м, 36 на 20-м...
+            bidx = (level // 10 - 1) % 3     # страж(10) → охотник(20) → титан(30)
+            btype = ("guardian", "hunter", "titan")[bidx]
+            bhp = 24 + 6 * (level // 10)      # 30 HP на 10-м, 36 на 20-м, 42 на 30-м
             enemies.append({
-                "kind": "boss", "x": bx + 0.5, "y": by + 0.5,
+                "kind": "boss", "btype": btype, "x": bx + 0.5, "y": by + 0.5,
                 "hp": bhp, "max_hp": bhp,
                 "alert": False, "wt": random.uniform(0, 6),
                 "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
                 "shoot_t": random.uniform(1.0, 2.0), "atk_t": 0.0,
+                "dash": 0.0, "dash_t": 1.5, "spin": 0.0,
             })
 
     return {
@@ -458,6 +485,47 @@ def base_sprite(kind):
         pygame.draw.polygon(s, (255, 90, 60), pts, 2)
         pygame.draw.circle(s, YELLOW, (24, 24), 7)
         pygame.draw.circle(s, WHITE, (24, 24), 3)
+    elif kind == "kamikaze":
+        # быстрый дрон: оранжевый наконечник со светящимся ядром
+        pygame.draw.polygon(s, (255, 150, 40),
+                            [(24, 6), (40, 38), (24, 30), (8, 38)])
+        pygame.draw.polygon(s, (120, 60, 10),
+                            [(24, 6), (40, 38), (24, 30), (8, 38)], 2)
+        pygame.draw.circle(s, YELLOW, (24, 26), 5)
+        pygame.draw.line(s, (255, 200, 120), (16, 42), (12, 48), 2)
+        pygame.draw.line(s, (255, 200, 120), (32, 42), (36, 48), 2)
+    elif kind == "sniper":
+        pygame.draw.circle(s, (60, 130, 170), (22, 28), 11)
+        pygame.draw.circle(s, (154, 220, 255), (22, 28), 11, 2)
+        pygame.draw.circle(s, WHITE, (22, 28), 3)
+        pygame.draw.line(s, (154, 220, 255), (30, 20), (44, 6), 3)
+        pygame.draw.line(s, (154, 220, 255), (22, 12), (22, 6), 2)
+        pygame.draw.line(s, (154, 220, 255), (22, 44), (22, 48), 2)
+    elif kind == "splitter":
+        pygame.draw.circle(s, GREEN, (24, 20), 12)
+        pygame.draw.circle(s, (20, 80, 40), (24, 20), 12, 2)
+        pygame.draw.line(s, (20, 80, 40), (24, 8), (24, 32), 2)
+        pygame.draw.circle(s, GREEN, (15, 40), 7)
+        pygame.draw.circle(s, GREEN, (33, 40), 7)
+        pygame.draw.line(s, (110, 255, 140), (20, 30), (16, 35), 2)
+        pygame.draw.line(s, (110, 255, 140), (28, 30), (32, 35), 2)
+    elif kind == "boss_hunter":
+        # «охотник»: стреловидный корпус цвета фуксии и крылья
+        pts = [(24, 4), (40, 26), (34, 46), (14, 46), (8, 26)]
+        pygame.draw.polygon(s, (200, 40, 120), pts)
+        pygame.draw.polygon(s, (255, 120, 190), pts, 2)
+        pygame.draw.line(s, (255, 160, 210), (24, 14), (24, 38), 3)
+        pygame.draw.line(s, (255, 160, 210), (6, 26), (12, 30), 2)
+        pygame.draw.line(s, (255, 160, 210), (42, 26), (36, 30), 2)
+    elif kind == "boss_titan":
+        # «титан»: крупные пурпурные кольца и радиальные шипы
+        pygame.draw.circle(s, (120, 60, 200), (24, 24), 21, 3)
+        pygame.draw.circle(s, (170, 110, 255), (24, 24), 12, 2)
+        pygame.draw.circle(s, PURPLE, (24, 24), 5)
+        for a in [i * math.pi / 4 for i in range(8)]:
+            pygame.draw.line(s, (170, 110, 255),
+                             (24 + math.cos(a) * 22, 24 + math.sin(a) * 22),
+                             (24 + math.cos(a) * 24, 24 + math.sin(a) * 24), 2)
     elif kind == "cell":
         pygame.draw.polygon(s, CYAN, [(24, 6), (40, 24), (24, 42), (8, 24)])
         pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
@@ -853,12 +921,58 @@ _ICONS = {}          # ключ -> исходный белый RGBA-спрайт
 _ICON_CACHE = {}     # (ключ, цвет, размер) -> готовый спрайт
 
 
+def _draw_fallback_icon(key):
+    """Векторная иконка (белый контур 96×96) — запасной вариант, если base64 битый."""
+    s = pygame.Surface((96, 96), pygame.SRCALPHA)
+    W = (255, 255, 255, 255)
+    if key == "btn_play":
+        pygame.draw.circle(s, W, (48, 48), 34, 4)
+        pygame.draw.polygon(s, W, [(40, 32), (68, 48), (40, 64)], 4)
+    elif key == "btn_upgrade":
+        pygame.draw.line(s, W, (48, 20), (48, 66), 5)
+        pygame.draw.polygon(s, W, [(32, 36), (48, 20), (64, 36)], 5)
+        pygame.draw.line(s, W, (26, 76), (70, 76), 4)
+    elif key in ("fs_on", "fs_off"):
+        for cx, cy, sx, sy in ((24, 24, 1, 1), (72, 24, -1, 1),
+                               (24, 72, 1, -1), (72, 72, -1, -1)):
+            pygame.draw.line(s, W, (cx, cy), (cx + 18 * sx, cy), 5)
+            pygame.draw.line(s, W, (cx, cy), (cx, cy + 18 * sy), 5)
+        if key == "fs_on":
+            pygame.draw.rect(s, W, (40, 40, 16, 16), 4)
+        else:
+            pygame.draw.rect(s, W, (36, 36, 24, 24), 4)
+    elif key in ("snd_on", "snd_off"):
+        pygame.draw.polygon(s, W, [(24, 38), (36, 38), (52, 24),
+                                   (52, 72), (36, 58), (24, 58)], 4)
+        if key == "snd_on":
+            pygame.draw.arc(s, W, (56, 30, 24, 36), -1.1, 1.1, 4)
+            pygame.draw.arc(s, W, (64, 20, 32, 56), -1.1, 1.1, 4)
+        else:
+            pygame.draw.line(s, W, (60, 36), (80, 60), 5)
+            pygame.draw.line(s, W, (80, 36), (60, 60), 5)
+    elif key == "btn_exit":
+        pygame.draw.line(s, W, (40, 20), (24, 20), 5)
+        pygame.draw.line(s, W, (24, 20), (24, 76), 5)
+        pygame.draw.line(s, W, (24, 76), (40, 76), 5)
+        pygame.draw.line(s, W, (44, 48), (76, 48), 5)
+        pygame.draw.polygon(s, W, [(66, 38), (78, 48), (66, 58)], 4)
+    elif key == "score":
+        pygame.draw.polygon(s, W, [(48, 16), (58, 38), (80, 48), (58, 58),
+                                   (48, 80), (38, 58), (16, 48), (38, 38)], 4)
+    else:
+        pygame.draw.circle(s, W, (48, 48), 30, 4)
+    return s
+
+
 def _icon_raw(key):
-    """Иконка из встроенного base64 (ленивая загрузка после инициализации дисплея)."""
+    """Иконка из встроенного base64; при битом base64 — векторный запасной вариант."""
     s = _ICONS.get(key)
     if s is None:
-        s = pygame.image.load(
-            io.BytesIO(base64.b64decode(ICONS_B64[key]))).convert_alpha()
+        try:
+            s = pygame.image.load(
+                io.BytesIO(base64.b64decode(ICONS_B64[key]))).convert_alpha()
+        except Exception:
+            s = _draw_fallback_icon(key)
         _ICONS[key] = s
     return s
 
@@ -1047,6 +1161,7 @@ def main():
     def next_level():
         g["level"] += 1
         g["score"] += 500
+        add_xp(100)                   # опыт за пройденный уровень (v1.2)
         g["hp"] = min(float(g["max_hp"]), g["hp"] + 30)
         g["ammo"] += 10
         g["px"], g["py"], g["ang"] = 1.5, 1.5, 0.0
@@ -1060,6 +1175,26 @@ def main():
         snd["portal"].play()
         if g["score"] > data["hiscore"]:
             data["hiscore"] = g["score"]
+            save_save(data)
+
+    def xp_need(lvl):
+        """XP для перехода с уровня lvl на lvl+1: 100 × lvl."""
+        return 100 * lvl
+
+    def add_xp(n):
+        """Начислить опыт; при повышении — авто-награды и баннер (v1.2)."""
+        if n <= 0 or g is None:
+            return
+        data["p_xp"] = data.get("p_xp", 0) + n
+        while data["p_xp"] >= xp_need(data.get("p_level", 1)):
+            data["p_xp"] -= xp_need(data["p_level"])
+            data["p_level"] = data.get("p_level", 1) + 1
+            st = player_stats(data)       # награды уже вшиты в статы
+            g["max_hp"] = st["max_hp"]
+            g["hp"] = min(float(st["max_hp"]), g["hp"] + 6)
+            g["dmg"], g["spd"], g["cool"] = st["dmg"], st["spd"], st["cool"]
+            g["banner"], g["banner_t"] = f"УРОВЕНЬ ИГРОКА {data['p_level']}!", 2.5
+            snd["pickup"].play()
             save_save(data)
 
     def hurtPlayer(dmg):
@@ -1110,8 +1245,19 @@ def main():
                 g["kills"] += 1
                 g["score"] += st["points"]
                 g["credits"] += st["points"] // 10   # кредиты за убийство
+                add_xp(st.get("xp", 0))              # опыт за убийство (v1.2)
                 snd["kill"].play()
                 spawn_sparks(best["x"], best["y"], MAGENTA, 20)
+                if best["kind"] == "splitter":
+                    # делитель распадается на двух ползунов
+                    for ox, oy in ((0.4, 0.0), (-0.4, 0.2)):
+                        if walkable(g["grid"], best["x"] + ox, best["y"] + oy):
+                            g["enemies"].append({
+                                "kind": "crawler", "x": best["x"] + ox,
+                                "y": best["y"] + oy, "hp": 2, "max_hp": 2,
+                                "alert": True, "wt": 0.5,
+                                "wdx": 0.0, "wdy": 0.0,
+                                "shoot_t": 99, "atk_t": 0.0})
                 r = random.random()
                 if r < 0.35:
                     g["cells"].append({"x": best["x"], "y": best["y"],
@@ -1277,6 +1423,11 @@ def main():
                     g["py"] = ny3
                 g["walk_t"] += dt                     # имитация ходьбы идёт всегда
                 g["sway"] = min(1.0, g["sway"] + dt * 4)
+                if _TEST and os.environ.get("NEON_XP_TEST") == "1" and frame == 30:
+                    add_xp(350)   # 350 XP: уровень 1→2 (100), 2→3 (200)
+                if _TEST and os.environ.get("NEON_XP_TEST") == "1" and frame == 60:
+                    print(f"XP_CHECK: p_level={data['p_level']} p_xp={data['p_xp']} "
+                          f"max_hp={g['max_hp']} dmg={g['dmg']}")
                 if frame == 40:  # враг по курсу — проверим видимость и убийство
                     # ищем свободную точку ВРУГУГ раз: игрок мог завернуть
                     # к стене, и тогда по текущему курсу врага не поставить
@@ -1388,6 +1539,9 @@ def main():
             # ----- враги -----
             for en in g["enemies"]:
                 st = ENEMY_STATS[en["kind"]]
+                if en["kind"] == "boss":
+                    st = dict(st, **BOSS_VARIANTS.get(en.get("btype", "guardian"),
+                                                      {}))
                 ex, ey = en["x"], en["y"]
                 d = math.hypot(g["px"] - ex, g["py"] - ey)
                 if d < 11 and los(grid, ex, ey, g["px"], g["py"]):
@@ -1395,26 +1549,70 @@ def main():
                 if en["alert"]:
                     tx = (g["px"] - ex) / (d or 1)
                     ty = (g["py"] - ey) / (d or 1)
+                    sp = st["speed"]
+                    btype = en.get("btype", "guardian")
+                    if en.get("dash", 0.0) > 0:          # рывок охотника
+                        en["dash"] -= dt
+                        sp *= 2.4
+                    elif btype == "hunter" and en["kind"] == "boss":
+                        en["dash_t"] -= dt
+                        if en["dash_t"] <= 0 and 1.0 < d < 9:
+                            en["dash_t"], en["dash"] = 2.2, 0.45
+                            sp *= 2.4
+                    if en["kind"] == "sniper" and d < 4.5:
+                        tx, ty = -tx, -ty            # снайпер держит дистанцию
                     if d > 0.55:
-                        nx2, ny2 = ex + tx * st["speed"] * dt, ey + ty * st["speed"] * dt
+                        nx2, ny2 = ex + tx * sp * dt, ey + ty * sp * dt
                         if walkable(grid, nx2, ey, st["r"]):
                             en["x"] = nx2
                         if walkable(grid, en["x"], ny2, st["r"]):
                             en["y"] = ny2
-                    if en["kind"] == "shooter" or en["kind"] == "boss":
+                    if en["kind"] == "kamikaze":
+                        # камикадзе взрывается при контакте
+                        if d < 0.7:
+                            en["dead"] = True
+                            hurtPlayer(st["dmg"])
+                            spawn_sparks(ex, ey, (255, 150, 40), 24)
+                            g["shake"] = 8.0
+                            snd["hit"].play()
+                    elif en["kind"] in ("shooter", "sniper", "boss"):
                         en["shoot_t"] -= dt
                         if en["shoot_t"] <= 0 and d < 10:
                             if en["kind"] == "shooter":
                                 en["shoot_t"] = random.uniform(1.8, 2.6)
-                                sp = 3.6
-                            else:                  # босс стреляет чаще и быстрее
+                                sp2, dmg = 3.6, st["dmg"]
+                            elif en["kind"] == "sniper":
+                                en["shoot_t"] = random.uniform(2.5, 3.5)
+                                sp2, dmg = 6.0, st["dmg"]   # быстрый выстрел
+                            elif btype == "hunter":
+                                en["shoot_t"] = random.uniform(1.2, 1.7)
+                                base = math.atan2(ty, tx)
+                                for off in (-0.28, 0.0, 0.28):
+                                    a = base + off
+                                    g.setdefault("bullets", []).append(
+                                        {"x": ex, "y": ey, "vx": math.cos(a) * 4.6,
+                                         "vy": math.sin(a) * 4.6, "dmg": 12})
+                                snd["eshoot"].play()
+                                continue
+                            elif btype == "titan":
+                                en["shoot_t"] = 2.2
+                                for i in range(8):
+                                    a = i * math.pi / 4 + en.get("spin", 0.0)
+                                    g.setdefault("bullets", []).append(
+                                        {"x": ex, "y": ey, "vx": math.cos(a) * 3.2,
+                                         "vy": math.sin(a) * 3.2, "dmg": 14})
+                                en["spin"] = (en.get("spin", 0.0) + 0.35) % (2 * math.pi)
+                                snd["eshoot"].play()
+                                continue
+                            else:
                                 en["shoot_t"] = random.uniform(0.8, 1.3)
-                                sp = 4.4
+                                sp2, dmg = 4.4, st["dmg"]
                             g.setdefault("bullets", []).append(
-                                {"x": ex, "y": ey, "vx": tx * sp, "vy": ty * sp})
+                                {"x": ex, "y": ey, "vx": tx * sp2, "vy": ty * sp2,
+                                 "dmg": dmg})
                             snd["eshoot"].play()
-                    if en["kind"] != "shooter":
-                        # ближний бой: ползуны, брандшпунты и босс
+                    if en["kind"] not in ("shooter", "sniper", "kamikaze"):
+                        # ближний бой: ползуны, брюты и боссы
                         en["atk_t"] -= dt
                         if d < 0.62 and en["atk_t"] <= 0:
                             en["atk_t"] = 0.9
@@ -1436,6 +1634,9 @@ def main():
                     else:
                         en["wdy"] = -en["wdy"]
 
+            # взорванные камикадзе убираем со списка
+            g["enemies"] = [en for en in g["enemies"] if not en.get("dead")]
+
             # ----- вражеские пули -----
             for b in g.get("bullets", []):
                 b["x"] += b["vx"] * dt
@@ -1447,7 +1648,7 @@ def main():
                     continue
                 if math.hypot(b["x"] - g["px"], b["y"] - g["py"]) < 0.35:
                     b["dead"] = True
-                    hurtPlayer(ENEMY_STATS["shooter"]["dmg"])
+                    hurtPlayer(b.get("dmg", ENEMY_STATS["shooter"]["dmg"]))
             g["bullets"] = [b for b in g.get("bullets", []) if not b.get("dead")]
 
             # ----- подъём предметов -----
@@ -1463,6 +1664,7 @@ def main():
                         g["cells_got"] += 1
                         g["score"] += 250
                         g["credits"] += 25          # кредиты за ячейку
+                        add_xp(25)                  # опыт за ячейку (v1.2)
                         snd["pickup"].play()
                         if g["cells_got"] >= g["cells_need"]:
                             if boss_alive:
@@ -1586,7 +1788,10 @@ def main():
         # ----- спрайты (биллборды) -----
         sprites = []
         for en in rg["enemies"]:
-            sprites.append((en["x"], en["y"], en["kind"],
+            spr_kind = en["kind"]
+            if spr_kind == "boss":
+                spr_kind = "boss_" + en.get("btype", "guardian")
+            sprites.append((en["x"], en["y"], spr_kind,
                             1.7 if en["kind"] == "boss" else 1.0, 0.0))
         for it in rg["cells"]:
             sprites.append((it["x"], it["y"], it["kind"], 0.7,
@@ -1779,7 +1984,10 @@ def main():
                 bt = font_sml.render(
                     f"БОСС  {max(0, boss['hp'])} / {boss['max_hp']}", True, WHITE)
                 view.blit(bt, bt.get_rect(midbottom=(W // 2, 54)))
-            view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (26, 118))
+            draw_uicon(view, "score", 34, 127, 18, DIM)
+            view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (50, 118))
+            view.blit(font_sml.render(f"УР. ИГРОКА: {data.get('p_level', 1)}",
+                                      True, CYAN), (26, 96))
             draw_coin(view, 33, 142, 6)
             view.blit(font_sml.render(f"Кредиты: {g['credits']}", True, YELLOW),
                       (44, 134))
@@ -1798,6 +2006,19 @@ def main():
             for i in range(10):
                 pygame.draw.rect(view, hc if hp_f * 10 > i else (30, 34, 50),
                                  (26 + i * 27, H - 40, 24, 14), border_radius=3)
+            # полоса опыта и уровень игрока (v1.2) — под шкалой HP
+            pl = data.get("p_level", 1)
+            xp_n = xp_need(pl)
+            xf = min(1.0, data.get("p_xp", 0) / max(1, xp_n))
+            view.blit(font_sml.render(f"УР. {pl}  ·  {data.get('p_xp', 0)}/{xp_n} XP",
+                                      True, CYAN), (26, H - 88))
+            pygame.draw.rect(view, (10, 26, 40), (26, H - 22, 270, 10),
+                             border_radius=4)
+            if xf > 0:
+                pygame.draw.rect(view, CYAN, (28, H - 20, int(266 * xf), 6),
+                                 border_radius=3)
+            pygame.draw.rect(view, (58, 120, 160), (26, H - 22, 270, 10), 1,
+                             border_radius=4)
             if g["hurt_t"] > 0:      # белая вспышка рамки при уроне
                 pygame.draw.rect(view, WHITE, (22, H - 44, 280, 22), 2,
                                  border_radius=5)
@@ -1865,6 +2086,12 @@ def main():
                     tx = x + pw // 2
                 txt = font_mid.render(ln, True, WHITE if sel else (150, 156, 185))
                 ui.blit(txt, txt.get_rect(center=(tx, y + ph // 2)))
+                ic = ("btn_play", "btn_upgrade",
+                      "fs_on" if fs_on[0] else "fs_off",
+                      "snd_on" if sound_on[0] else "snd_off",
+                      "btn_exit")[i]
+                draw_uicon(ui, ic, x + pw - 30, y + ph // 2, 30,
+                           CYAN if sel else (120, 126, 155))
                 menu_rects.append(r)
             view.blit(ui, (0, 0))
 
