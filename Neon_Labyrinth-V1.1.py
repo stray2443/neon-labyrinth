@@ -34,6 +34,7 @@ import wave
 import io
 import json
 import base64
+import hashlib
 from collections import deque
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -151,17 +152,57 @@ def data_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def _save_key():
+    """Ключ шифра сейва, привязан к версии игры.
+
+    Это защита от простого редактирования файла («накрутить статы»
+    блокнотом), а не криптография от взлома кода игры.
+    """
+    return hashlib.sha256(b"NEON-LABYRINT::SAVE-KEY::" + VERSION.encode()).digest()
+
+
+def _xor(data, key):
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
+
+def encode_save(data):
+    """dict -> зашифрованная base64-строка с контрольной суммой."""
+    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    body = payload + hashlib.sha256(payload).digest()[:16]   # метка = хвост 16 байт
+    return base64.b64encode(_xor(body, _save_key())).decode("ascii")
+
+
+def decode_save(text):
+    """Зашифрованная строка -> dict или None, если файл подделан/битый."""
+    try:
+        body = _xor(base64.b64decode(text.encode("ascii")), _save_key())
+        payload, tag = body[:-16], body[-16:]
+        if hashlib.sha256(payload).digest()[:16] != tag:
+            return None                      # сейв подделан или повреждён
+        raw = json.loads(payload.decode("utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
 def load_save():
+    default = {"hiscore": 0, "credits": 0,
+               "upgrades": {k: 0 for k, _, _ in UPGRADES}}
     try:
         with open(os.path.join(data_dir(), SAVE_FILE), "r", encoding="utf-8") as f:
-            raw = json.load(f)
+            raw_text = f.read().strip()
+        if raw_text.startswith("{"):
+            raw = json.loads(raw_text)       # старый открытый формат — мигрируем
+        else:
+            raw = decode_save(raw_text)
+        if not isinstance(raw, dict):
+            return default                   # битый/подделанный сейв = чистый старт
         return {"hiscore": int(raw.get("hiscore", 0)),
                 "credits": int(raw.get("credits", 0)),
                 "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
                              for k, _, _ in UPGRADES}}
     except Exception:
-        return {"hiscore": 0, "credits": 0,
-                "upgrades": {k: 0 for k, _, _ in UPGRADES}}
+        return default
 
 
 def save_save(data):
@@ -169,7 +210,7 @@ def save_save(data):
         return          # автотесты не трогают реальный файл сохранений
     try:
         with open(os.path.join(data_dir(), SAVE_FILE), "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+            f.write(encode_save(data))       # всегда пишем зашифрованным
     except Exception:
         pass
 
