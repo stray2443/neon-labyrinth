@@ -210,6 +210,139 @@
   </div>
 </div>
 
+<h2>ПОРТАЛ — ДВА СОСТОЯНИЯ (уже в игре)</h2>
+<div class="grid">
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff4646" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="32" r="20"/>
+      <circle cx="32" cy="32" r="11" stroke="rgba(255,150,140,.7)" stroke-width="2"/>
+      <circle cx="32" cy="32" r="5" fill="rgba(90,20,20,.8)" stroke="none"/>
+      <path d="M20 20 L44 44 M44 20 L20 44" stroke-width="3"/>
+    </svg>
+    <div class="name" style="color:var(--red)">ЗАПЕЧАТАН</div>
+    <div class="hint">ячейки не собраны<br>или жив босс</div>
+    <div class="tag">КРАСНЫЙ + КРЕСТ</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#6eff8c" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="32" r="20"/>
+      <circle cx="32" cy="32" r="11" stroke="rgba(180,255,200,.7)" stroke-width="2"/>
+      <circle cx="32" cy="32" r="5" fill="#6eff8c" stroke="none"/>
+    </svg>
+    <div class="name" style="color:var(--green)">ОТКРЫТ</div>
+    <div class="hint">все ячейки собраны<br>и босс повержен</div>
+    <div class="tag">ЗЕЛЁНЫЙ</div>
+  </div>
+</div>
+
+<h2>ВАРИАЦИИ ВРАГОВ</h2>
+<div class="grid">
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff50b4" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="34" r="11" fill="rgba(255,80,180,.18)"/>
+      <path d="M32 23 L36 13 M21 27 L13 19 M43 27 L51 19 M19 42 L11 48 M45 42 L53 48"/>
+      <circle cx="28" cy="32" r="2.5" fill="#ebebf5" stroke="none"/><circle cx="36" cy="32" r="2.5" fill="#ebebf5" stroke="none"/>
+    </svg>
+    <div class="name" style="color:var(--magenta)">ПОЛЗУН</div>
+    <div class="hint">быстрый, бьёт вблизи<br>HP 2</div>
+    <div class="tag">уже в игре</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#aa6eff" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="30" r="12" fill="rgba(170,110,255,.18)"/>
+      <circle cx="32" cy="28" r="5" stroke="#50e6ff"/>
+      <path d="M32 42 V52"/>
+    </svg>
+    <div class="name" style="color:var(--purple)">СТРЕЛОК</div>
+    <div class="hint">стреляет издалека<br>HP 3</div>
+    <div class="tag">уже в игре</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff4646" stroke-width="3" stroke-linejoin="round">
+      <path d="M32 10 L50 21 L50 43 L32 54 L14 43 L14 21 Z" fill="rgba(255,70,70,.15)"/>
+      <circle cx="32" cy="32" r="5" stroke="#ffdc5a"/>
+    </svg>
+    <div class="name" style="color:var(--red)">БРЮТ</div>
+    <div class="hint">тяжёлый, много HP<br>HP 6, сильная melee</div>
+    <div class="tag">уже в игре</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff9628" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M32 10 L46 42 L32 35 L18 42 Z" fill="rgba(255,150,40,.18)"/>
+      <circle cx="32" cy="30" r="4" fill="#ffdc5a" stroke="none"/>
+      <path d="M22 50 L18 58 M32 52 L32 60 M42 50 L46 58" stroke="rgba(255,150,40,.5)" stroke-width="2"/>
+    </svg>
+    <div class="name" style="color:#ff9628">КАМИКАДЗЕ</div>
+    <div class="hint">быстрый дрон, взрывается<br>вблизи (урон по площади)</div>
+    <div class="tag">новая идея</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#9adcff" stroke-width="3" stroke-linecap="round">
+      <circle cx="26" cy="40" r="10" fill="rgba(120,200,255,.15)"/>
+      <circle cx="26" cy="40" r="3" fill="#ebebf5" stroke="none"/>
+      <path d="M34 32 L54 12"/>
+      <path d="M26 24 V16 M26 56 V62 M10 40 H4 M42 40 H48" stroke-width="2" stroke="rgba(154,220,255,.55)"/>
+    </svg>
+    <div class="name" style="color:#9adcff">СНАЙПЕР</div>
+    <div class="hint">дальний бой, быстрый выстрел<br>после короткой зарядки</div>
+    <div class="tag">новая идея</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#6eff8c" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="24" r="12" fill="rgba(110,255,140,.15)"/>
+      <path d="M32 12 V36"/>
+      <circle cx="19" cy="50" r="7"/><circle cx="45" cy="50" r="7"/>
+      <path d="M26 34 L21 44 M38 34 L43 44" stroke-width="2" stroke="rgba(110,255,140,.6)"/>
+    </svg>
+    <div class="name" style="color:var(--green)">ДЕЛИТЕЛЬ</div>
+    <div class="hint">после смерти распадается<br>на двух ползунов</div>
+    <div class="tag">новая идея</div>
+  </div>
+</div>
+
+<h2>ВАРИАЦИИ БОССОВ (каждые 10 уровней)</h2>
+<div class="grid">
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff4646" stroke-width="3" stroke-linejoin="round">
+      <path d="M32 8 L38 15 L47 13 L46 22 L55 26 L49 33 L55 40 L46 43 L47 52 L38 50 L32 57 L26 50 L17 52 L18 43 L9 40 L15 33 L9 26 L18 22 L17 13 L26 15 Z" fill="rgba(255,70,70,.14)" transform="scale(.9) translate(3.5 3.5)"/>
+      <circle cx="32" cy="32" r="6" stroke="#ffdc5a"/>
+    </svg>
+    <div class="name" style="color:var(--red)">СТРАЖ</div>
+    <div class="hint">уровень 10: стреляет и бьёт<br>HP 30</div>
+    <div class="tag">уже в игре</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ff50b4" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M32 8 L45 28 L39 54 L25 54 L19 28 Z" fill="rgba(255,80,180,.16)"/>
+      <path d="M32 20 V42"/>
+      <path d="M13 30 L19 34 M51 30 L45 34" stroke-width="2"/>
+    </svg>
+    <div class="name" style="color:var(--magenta)">ОХОТНИК</div>
+    <div class="hint">уровень 20: быстрый, веер из 3 пуль,<br>рывок к игроку · HP 36</div>
+    <div class="tag">новая идея</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#aa6eff" stroke-width="3" stroke-linecap="round">
+      <circle cx="32" cy="32" r="22" fill="rgba(170,110,255,.12)"/>
+      <circle cx="32" cy="32" r="13" stroke="rgba(170,110,255,.6)" stroke-width="2"/>
+      <circle cx="32" cy="32" r="4" fill="#aa6eff" stroke="none"/>
+      <path d="M32 4 V10 M32 54 V60 M4 32 H10 M54 32 H60 M12 12 L16 16 M52 12 L48 16 M12 52 L16 48 M52 52 L48 48" stroke-width="2" stroke="rgba(170,110,255,.55)"/>
+    </svg>
+    <div class="name" style="color:var(--purple)">ТИТАН</div>
+    <div class="hint">уровень 30: медленный, кольца пуль<br>во все стороны · HP 42</div>
+    <div class="tag">новая идея</div>
+  </div>
+  <div class="card">
+    <svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="#ffdc5a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M32 10 L40 24 L56 27 L44 38 L47 54 L32 46 L17 54 L20 38 L8 27 L24 24 Z" fill="rgba(255,220,90,.14)"/>
+      <path d="M26 32 L30 36 L38 28" stroke-width="3"/>
+    </svg>
+    <div class="name" style="color:var(--yellow)">40+ УРОВНЕЙ</div>
+    <div class="hint">цикл Страж/Охотник/Титан<br>с ростом HP и урона</div>
+    <div class="tag">масштабирование</div>
+  </div>
+</div>
+
 <p class="note">Это концепт: estilo и геометрия подобраны под текущий неон-стиль игры (тонкие
 контурные иконки со свечением, как в Wolfenstein-эстетике + cyberpunk). Если нравится — скажи,
 и я растеризую выбранные иконки в PNG 96×96 и встрою их в меню, HUD и магазин вместо/рядом
