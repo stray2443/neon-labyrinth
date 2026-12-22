@@ -1,0 +1,1881 @@
+# -*- coding: utf-8 -*-
+"""
+NEON LABIRINT — v1.1
+3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
+написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
+
+ОБ ИГРЕ:
+    Ты — хакер, запертый в неоновом цифровом лабиринте. Кажд levels нужно собрать
+    все энергоячейки, чтобы активировать портал, и уйти на следующий уровень.
+    Враги патрулируют коридоры: один ползают и бьют вблизи, другие стреляют издалека.
+    Каждые 10 уровней уровень охраняет БОСС. Лабиринт генерируется заново и растёт.
+    За убийства и ячейки дают кредиты — трать их в МЕНЮ → ПРОКАЧКА
+    (здоровье, урон, скорострельность, скорость, боезапас). Прокачка сохраняется.
+
+УПРАВЛЕНИЕ:
+    W / S        — вперёд / назад
+    A / D        —strafe (шаги в сторону)
+    Мышь или ←/→ — поворот
+    Пробел / ЛКМ — выстрел
+    P / Esc      — пауза
+    R            — заново (после смерти)
+
+КАК СОБРАТЬ .EXE:
+    pip install pygame-ce pyinstaller
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.0.py
+"""
+
+import os
+import sys
+import math
+import random
+import struct
+import wave
+import io
+import json
+import base64
+from collections import deque
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+import pygame
+
+# ---------- настройки ----------
+VERSION = "1.0"             # версия игры
+SW, SH = 240, 150          # внутреннее (ретро) разрешение
+SCALE = 4                  # 240*4 x 150*4 = 960x600
+W, H = SW * SCALE, SH * SCALE
+FPS = 60
+FOV_PLANE = 0.66           # "~66 градусов"
+FOG = 13.0                 # дальность тумана в клетках
+
+# скрытые тестовые хуки (не мешают игре, нужны только для автотеста)
+_SMOKE = int(os.environ.get("NEON_SMOKE_FRAMES", "0"))
+_TEST = os.environ.get("GAME_TEST", "0") == "1"
+_SHOP_TEST = os.environ.get("NEON_SHOP_TEST", "0") == "1"
+_SHOT = os.environ.get("NEON_SHOT", "0") == "1"   # скриншоты для визуальной проверки
+_UI_SHOT = os.environ.get("NEON_UI_SHOT", "0") == "1"   # скриншоты меню
+_UI_SHOP = os.environ.get("NEON_UI_SHOP", "0") == "1"   # скриншоты магазина
+
+# ---------- цвета ----------
+BG      = (8, 8, 18)
+CYAN    = (80, 230, 255)
+MAGENTA = (255, 80, 180)
+ORANGE  = (255, 160, 60)
+GREEN   = (110, 255, 140)
+YELLOW  = (255, 220, 90)
+RED     = (255, 70, 70)
+WHITE   = (235, 235, 245)
+DIM     = (120, 120, 150)
+PURPLE  = (170, 110, 255)
+
+# ---------- звуки (генерируются кодом) ----------
+def _tone(f0, f1, ms, vol=0.3):
+    rate = 22050
+    n = int(rate * ms / 1000)
+    phase = 0.0
+    frames = bytearray()
+    for i in range(n):
+        t = i / n
+        f = f0 + (f1 - f0) * t
+        phase += 2 * math.pi * f / rate
+        env = 1.0 - t
+        v = (1.0 if math.sin(phase) >= 0 else -1.0) * env * vol
+        frames += struct.pack("<h", int(v * 30000))
+    w = io.BytesIO()
+    with wave.open(w, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(bytes(frames))
+    w.seek(0)
+    return w
+
+
+class _Mute:
+    def play(self, *a):
+        pass
+
+
+def _init_sounds():
+    try:
+        pygame.mixer.init(22050, -16, 1, 512)
+        return {
+            "shoot":  pygame.mixer.Sound(_tone(1300, 220, 90, 0.12)),
+            "hit":    pygame.mixer.Sound(_tone(320, 110, 70, 0.18)),
+            "kill":   pygame.mixer.Sound(_tone(150, 30, 260, 0.30)),
+            "hurt":   pygame.mixer.Sound(_tone(260, 50, 300, 0.32)),
+            "pickup": pygame.mixer.Sound(_tone(520, 1050, 150, 0.20)),
+            "portal": pygame.mixer.Sound(_tone(300, 900, 400, 0.22)),
+            "eshoot": pygame.mixer.Sound(_tone(600, 280, 110, 0.12)),
+        }
+    except Exception:
+        return {k: _Mute() for k in
+                ("shoot", "hit", "kill", "hurt", "pickup", "portal", "eshoot")}
+
+
+# ---------- сохранения и прокачки ----------
+SAVE_FILE = "neon_labyrinth_save.json"
+
+# прокачки: (ключ, название, описание). Уровень 0..MAX_UPGRADE.
+UPGRADES = [
+    ("max_hp",   "ЗДОРОВЬЕ",    "+20 к максимальному HP"),
+    ("damage",   "УРОН",        "+1 к урону выстрела"),
+    ("firerate", "СКОРОСТРЕЛ",  "задержка выстрела -8%"),
+    ("speed",    "СКОРОСТЬ",    "+0.15 к скорости бега"),
+    ("ammo",     "БОЕЗАПАС",    "+6 патронов на старте"),
+]
+MAX_UPGRADE = 5
+
+
+def upgrade_cost(level):
+    """Цена покупки уровня level -> level+1 (100, 200, 300, ...)."""
+    return 100 * (level + 1)
+
+
+def player_stats(data):
+    """Боевые характеристики игрока с учётом купленных прокачек."""
+    u = data.get("upgrades", {})
+    return {
+        "max_hp": 100 + 20 * u.get("max_hp", 0),
+        "dmg":    1 + u.get("damage", 0),
+        "cool":   max(0.10, 0.28 * (0.92 ** u.get("firerate", 0))),
+        "spd":    2.7 + 0.15 * u.get("speed", 0),
+        "ammo":   24 + 6 * u.get("ammo", 0),
+    }
+
+
+def data_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def load_save():
+    try:
+        with open(os.path.join(data_dir(), SAVE_FILE), "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        return {"hiscore": int(raw.get("hiscore", 0)),
+                "credits": int(raw.get("credits", 0)),
+                "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
+                             for k, _, _ in UPGRADES}}
+    except Exception:
+        return {"hiscore": 0, "credits": 0,
+                "upgrades": {k: 0 for k, _, _ in UPGRADES}}
+
+
+def save_save(data):
+    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP:
+        return          # автотесты не трогают реальный файл сохранений
+    try:
+        with open(os.path.join(data_dir(), SAVE_FILE), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+# ---------- генерация уровня ----------
+ENEMY_STATS = {
+    "crawler": {"hp": 2, "speed": 1.7, "dmg": 12, "r": 0.30, "points": 100},
+    "shooter": {"hp": 3, "speed": 0.9, "dmg": 10, "r": 0.30, "points": 150},
+    "brute":   {"hp": 6, "speed": 1.1, "dmg": 22, "r": 0.42, "points": 300},
+}
+
+
+def gen_level(level):
+    """Лабиринт (алгоритм с возвратом) + расстановка ячеек, врагов и портала."""
+    cw = ch = min(6 + level, 13)              # размер в "комнатах"
+    gw, gh = cw * 2 + 1, ch * 2 + 1
+    grid = [[1] * gw for _ in range(gh)]
+
+    # прокладываем лабиринт
+    vis = [[False] * cw for _ in range(ch)]
+    stack = [(0, 0)]
+    vis[0][0] = True
+    grid[1][1] = 0
+    while stack:
+        cx, cy = stack[-1]
+        opts = []
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < cw and 0 <= ny < ch and not vis[ny][nx]:
+                opts.append((nx, ny, dx, dy))
+        if opts:
+            nx, ny, dx, dy = random.choice(opts)
+            vis[ny][nx] = True
+            grid[cy * 2 + 1 + dy][cx * 2 + 1 + dx] = 0   # сносим стену между
+            grid[ny * 2 + 1][nx * 2 + 1] = 0
+            stack.append((nx, ny))
+        else:
+            stack.pop()
+
+    # делаем пару петель, чтобы не было тупиков-ловушек
+    for y in range(1, gh - 1):
+        for x in range(1, gw - 1):
+            if grid[y][x] == 1 and random.random() < 0.16:
+                if (grid[y][x - 1] == 0 and grid[y][x + 1] == 0) or \
+                   (grid[y - 1][x] == 0 and grid[y + 1][x] == 0):
+                    grid[y][x] = 0
+
+    # BFS от старта: находим самую дальнюю клетку (там будет портал)
+    dist = [[-1] * gw for _ in range(gh)]
+    dq = deque([(1, 1)])
+    dist[1][1] = 0
+    far, maxd = (1, 1), 0
+    while dq:
+        x, y = dq.popleft()
+        if dist[y][x] > maxd:
+            maxd = dist[y][x]
+            far = (x, y)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < gw and 0 <= ny < gh and grid[ny][nx] == 0 and dist[ny][nx] < 0:
+                dist[ny][nx] = dist[y][x] + 1
+                dq.append((nx, ny))
+
+    floors = [(x, y) for y in range(gh) for x in range(gw) if grid[y][x] == 0]
+
+    # энергоячейки — подальше от старта
+    need = min(3 + level // 2, 7)
+    cand = [f for f in floors
+            if dist[f[1]][f[0]] > 4 and f != far and dist[f[1]][f[0]] >= maxd * 0.3]
+    random.shuffle(cand)
+    cells = [{"x": x + 0.5, "y": y + 0.5, "kind": "cell", "bob": random.uniform(0, 6)}
+             for x, y in cand[:need]]
+
+    # враги
+    n_en = min(3 + level * 2, 18)
+    cand2 = [f for f in floors if dist[f[1]][f[0]] > 6 and f != far]
+    random.shuffle(cand2)
+    enemies = []
+    for x, y in cand2[:n_en]:
+        r = random.random()
+        if level >= 3 and r < 0.15:
+            kind = "brute"
+        elif r < min(0.5, 0.12 + 0.07 * level):
+            kind = "shooter"
+        else:
+            kind = "crawler"
+        st = ENEMY_STATS[kind]
+        enemies.append({
+            "kind": kind, "x": x + 0.5, "y": y + 0.5,
+            "hp": st["hp"], "max_hp": st["hp"],
+            "alert": False, "wt": random.uniform(0, 6),
+            "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
+            "shoot_t": random.uniform(1.0, 2.5), "atk_t": 0.0,
+        })
+
+    return {
+        "grid": grid, "gw": gw, "gh": gh,
+        "portal": (far[0] + 0.5, far[1] + 0.5),
+        "cells": cells, "cells_need": need, "cells_got": 0,
+        "enemies": enemies,
+    }
+
+
+# ---------- помощники для карты ----------
+def los(grid, x0, y0, x1, y1):
+    """Есть ли прямая видимость (пробный рейкаст)."""
+    dx, dy = x1 - x0, y1 - y0
+    d = math.hypot(dx, dy)
+    if d < 0.001:
+        return True
+    steps = max(2, int(d * 6))
+    gh, gw = len(grid), len(grid[0])
+    for i in range(1, steps):
+        t = i / steps
+        cx, cy = int(x0 + dx * t), int(y0 + dy * t)
+        if not (0 <= cy < gh and 0 <= cx < gw) or grid[cy][cx] == 1:
+            return False
+    return True
+
+
+def walkable(grid, x, y, r=0.22):
+    gh, gw = len(grid), len(grid[0])
+    for ox, oy in ((r, 0), (-r, 0), (0, r), (0, -r)):
+        cx, cy = int(x + ox), int(y + oy)
+        if not (0 <= cy < gh and 0 <= cx < gw) or grid[cy][cx] == 1:
+            return False
+    return True
+
+
+def cast_dist(grid, px, py, dx, dy, maxd=30.0):
+    """Расстояние до стены вдоль луча (для хитскана)."""
+    gh, gw = len(grid), len(grid[0])
+    mx, my = int(px), int(py)
+    ddx = abs(1.0 / dx) if dx != 0 else 1e30
+    ddy = abs(1.0 / dy) if dy != 0 else 1e30
+    if dx < 0:
+        step_x, sdx = -1, (px - mx) * ddx
+    else:
+        step_x, sdx = 1, (mx + 1 - px) * ddx
+    if dy < 0:
+        step_y, sdy = -1, (py - my) * ddy
+    else:
+        step_y, sdy = 1, (my + 1 - py) * ddy
+    for _ in range(128):
+        if sdx < sdy:
+            sdx += ddx
+            mx += step_x
+            side = 0
+        else:
+            sdy += ddy
+            my += step_y
+            side = 1
+        d = (sdx - ddx) if side == 0 else (sdy - ddy)
+        if d > maxd:
+            return maxd
+        if not (0 <= my < gh and 0 <= mx < gw) or grid[my][mx] == 1:
+            return d
+    return maxd
+
+
+# ---------- спрайты (рисуются кодом) ----------
+_BASE = {}
+_SHADE_CACHE = {}
+
+
+def base_sprite(kind):
+    if kind in _BASE:
+        return _BASE[kind]
+    s = pygame.Surface((48, 48), pygame.SRCALPHA)
+    if kind == "crawler":
+        for a in range(6):
+            ang = a * math.pi / 3 + 0.3
+            pygame.draw.line(s, (200, 60, 140), (24, 26),
+                             (24 + math.cos(ang) * 18, 26 + math.sin(ang) * 18), 3)
+        pygame.draw.circle(s, MAGENTA, (24, 26), 11)
+        pygame.draw.circle(s, (255, 220, 240), (20, 23), 3)
+        pygame.draw.circle(s, (255, 220, 240), (28, 23), 3)
+    elif kind == "shooter":
+        pygame.draw.circle(s, PURPLE, (24, 24), 13)
+        pygame.draw.circle(s, CYAN, (24, 22), 6)
+        pygame.draw.circle(s, (10, 10, 30), (24, 22), 3)
+        pygame.draw.line(s, PURPLE, (24, 37), (24, 45), 4)
+    elif kind == "brute":
+        pts = [(24 + math.cos(a) * 16, 24 + math.sin(a) * 16)
+               for a in [i * math.pi / 3 for i in range(6)]]
+        pygame.draw.polygon(s, RED, pts)
+        pygame.draw.polygon(s, (120, 20, 20), pts, 3)
+        pygame.draw.circle(s, YELLOW, (24, 24), 5)
+    elif kind == "cell":
+        pygame.draw.polygon(s, CYAN, [(24, 6), (40, 24), (24, 42), (8, 24)])
+        pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
+        pygame.draw.circle(s, WHITE, (24, 24), 4)
+    elif kind == "health":
+        pygame.draw.rect(s, (30, 60, 40), (8, 8, 32, 32), border_radius=6)
+        pygame.draw.rect(s, GREEN, (20, 12, 8, 24))
+        pygame.draw.rect(s, GREEN, (12, 20, 24, 8))
+    elif kind == "ammo":
+        pygame.draw.rect(s, (70, 60, 20), (10, 14, 28, 22), border_radius=4)
+        pygame.draw.rect(s, YELLOW, (14, 18, 6, 14))
+        pygame.draw.rect(s, YELLOW, (22, 18, 6, 14))
+        pygame.draw.rect(s, YELLOW, (30, 18, 6, 14))
+    elif kind == "portal":
+        pygame.draw.circle(s, GREEN, (24, 24), 20, 4)
+        pygame.draw.circle(s, (180, 255, 200), (24, 24), 12, 2)
+        pygame.draw.circle(s, GREEN, (24, 24), 6)
+    elif kind == "bullet":
+        pygame.draw.circle(s, RED, (24, 24), 10)
+        pygame.draw.circle(s, (255, 200, 200), (24, 24), 5)
+    _BASE[kind] = s
+    return s
+
+
+def shaded_sprite(kind, bucket):
+    """Затемнённая копия спрайта (туман). bucket 0..5, кэшируется."""
+    key = (kind, bucket)
+    if key not in _SHADE_CACHE:
+        s = base_sprite(kind).copy()
+        ov = pygame.Surface(s.get_size(), pygame.SRCALPHA)
+        ov.fill((5, 5, 15, min(230, bucket * 42)))
+        s.blit(ov, (0, 0))
+        _SHADE_CACHE[key] = s
+    return _SHADE_CACHE[key]
+
+
+def make_bg():
+    """Поверхности пола и потолка с градиентом (создаются один раз)."""
+    ceil = pygame.Surface((SW, SH // 2))
+    floor = pygame.Surface((SW, SH // 2))
+    for y in range(SH // 2):
+        k = y / (SH / 2)          # 0 у горизонта
+        ceil.set_at((0, y), (0, 0, 0))
+        c = (int(10 + 20 * k), int(10 + 14 * k), int(24 + 30 * k))
+        pygame.draw.line(ceil, c, (0, y), (SW, y))
+        f = (int(8 + 30 * (1 - k)), int(14 + 40 * (1 - k)), int(20 + 46 * (1 - k)))
+        pygame.draw.line(floor, f, (0, y), (SW, y))
+    # «сетка» пола: горизонтальные линии, густеющие к горизонту
+    for i in range(1, 26):
+        y = int((SH / 2) * (i / 26) ** 1.9)
+        if y < SH // 2:
+            pygame.draw.line(floor, (30, 70, 90), (0, SH // 2 - 1 - y),
+                             (SW, SH // 2 - 1 - y))
+    return ceil, floor
+
+
+def make_wall_textures():
+    """Процедурные текстуры стен 64×64 (создаются один раз): неоновые панели.
+    Два варианта — синий (голубые швы) и пурпурный (розовые швы).
+    Стабильная текстура заменяет старый «шахматный» плоский цвет —
+    стены перестают плыть/мерцать при движении."""
+    texs = []
+    variants = [
+        ((22, 40, 66), (58, 168, 205), (12, 16, 30)),    # синий / циан
+        ((44, 28, 70), (196, 96, 235), (18, 12, 32)),    # пурпур / фуксия
+    ]
+    for base, neon, dark in variants:
+        s = pygame.Surface((64, 64))
+        s.fill(base)
+        hi = tuple(min(255, c + 26) for c in base)
+        lo = tuple(max(0, c - 16) for c in base)
+        # панели 2×2 с тёмными швами между ними
+        for px_, py_ in ((1, 1), (33, 1), (1, 33), (33, 33)):
+            pygame.draw.rect(s, base, (px_, py_, 30, 30))
+            pygame.draw.rect(s, hi, (px_, py_, 30, 2))               # верхняя фаска
+            pygame.draw.rect(s, lo, (px_, py_ + 28, 30, 2))          # нижняя фаска
+            pygame.draw.rect(s, dark, (px_ + 2, py_ + 2, 26, 26), 1) # контур панели
+            # внутренний градиент — чтобы панель не выглядела плоской вблизи
+            pygame.draw.rect(s, tuple(max(0, c - 6) for c in base),
+                             (px_ + 2, py_ + 10, 26, 8))
+            pygame.draw.rect(s, tuple(max(0, c - 12) for c in base),
+                             (px_ + 2, py_ + 18, 26, 8))
+            # потёртость-царапина
+            pygame.draw.line(s, lo, (px_ + 6, py_ + 25), (px_ + 15, py_ + 7), 1)
+        # заклёпки по углам панелей
+        for rx in (6, 26, 38, 58):
+            for ry in (6, 26, 38, 58):
+                pygame.draw.rect(s, hi, (rx, ry, 2, 2))
+        # горизонтальный неоновый шов посередине стены
+        pygame.draw.rect(s, neon, (0, 31, 64, 2))
+        pygame.draw.rect(s, tuple(int(c * 0.45) for c in neon), (0, 30, 64, 1))
+        # светящаяся шапка сверху и тёмный низ — кромки «запечены» в текстуру,
+        # динамическая подсветка рёбер (дававшая мерцание) больше не нужна
+        pygame.draw.rect(s, tuple(min(255, int(c * 1.6)) for c in neon), (0, 0, 64, 1))
+        pygame.draw.rect(s, dark, (0, 62, 64, 2))
+        texs.append(s)
+    return texs
+
+
+def make_fog():
+    """Туман дальности для пола и потолка: градиенты прозрачные у игрока,
+    плотные у горизонта (предрассчитываются один раз)."""
+    out = []
+    for ceil in (False, True):
+        s = pygame.Surface((SW, SH // 2), pygame.SRCALPHA)
+        for y in range(SH // 2):
+            # пол: горизонт в y=0 (верх поверхности), perto у y=SH/2
+            # потолок: горизонт в y=SH/2-1 (низ поверхности), perto у y=0
+            k = y / (SH / 2) if not ceil else 1.0 - y / (SH / 2)
+            a = int(235 * (1.0 - k) ** 1.55)
+            if a:
+                pygame.draw.line(s, (8, 9, 18, a), (0, y), (SW, y))
+        out.append(s)
+    return out[0], out[1]   # floor_fog, ceil_fog
+
+
+def draw_grid_floor(world, px, py, dx, dy, plane_x, plane_y):
+    """Перспективные пол и потолок: сетка мировых координат проецируется
+    на экран — линии стоят в мире и честно движутся вместе с игроком
+    (в отличие от старого статичного экранного градиента)."""
+    inv_det = 1.0 / (plane_x * dy - dx * plane_y)
+    near = 0.12                       # отсечка «позади камеры»
+    R = 15                            # радиус прорисовки в клетках
+    xa, xb = int(px) - R, int(px) + R + 1
+    ya, yb = int(py) - R, int(py) + R + 1
+
+    def cam(wx, wy):
+        """Мировая точка -> координаты камеры (transformX, transformY)."""
+        rx, ry = wx - px, wy - py
+        return (inv_det * (dy * rx - dx * ry),
+                inv_det * (-plane_y * rx + plane_x * ry))
+
+    def seg(w0, w1, down):
+        """Проецирует отрезок мира на экран, отрезает часть позади камеры.
+        down=True — пол (уходит вниз от горизонта), False — потолок."""
+        (t0x, t0y), (t1x, t1y) = cam(*w0), cam(*w1)
+        if t0y < near and t1y < near:
+            return None
+        if t0y < near or t1y < near:   # один конец за камерой — клип по параметру
+            s = (near - t0y) / (t1y - t0y)
+            wp = (w0[0] + (w1[0] - w0[0]) * s, w0[1] + (w1[1] - w0[1]) * s)
+            if t0y < near:
+                w0 = wp
+            else:
+                w1 = wp
+            (t0x, t0y), (t1x, t1y) = cam(*w0), cam(*w1)
+        off = SH / 2 if down else -SH / 2
+        x0 = (SW / 2) * (1 + t0x / t0y)
+        y0 = SH / 2 + off / t0y
+        x1 = (SW / 2) * (1 + t1x / t1y)
+        y1 = SH / 2 + off / t1y
+        # ограничиваем гигантские координаты у самой камеры
+        x0 = max(-4000.0, min(4000.0, x0))
+        x1 = max(-4000.0, min(4000.0, x1))
+        y0 = max(-4000.0, min(4000.0, y0))
+        y1 = max(-4000.0, min(4000.0, y1))
+        return x0, y0, x1, y1
+
+    grid_col = (26, 62, 82)           # линии пола — тёмный циан
+    ceil_col = (22, 30, 58)           # линии потолка — ещё тусклее
+    for X in range(xa, xb):
+        s = seg((X, ya), (X, yb), True)
+        if s:
+            pygame.draw.line(world, grid_col, (s[0], s[1]), (s[2], s[3]))
+        s = seg((X, ya), (X, yb), False)
+        if s:
+            pygame.draw.line(world, ceil_col, (s[0], s[1]), (s[2], s[3]))
+    for Y in range(ya, yb):
+        s = seg((xa, Y), (xb, Y), True)
+        if s:
+            pygame.draw.line(world, grid_col, (s[0], s[1]), (s[2], s[3]))
+        s = seg((xa, Y), (xb, Y), False)
+        if s:
+            pygame.draw.line(world, ceil_col, (s[0], s[1]), (s[2], s[3]))
+
+
+# ---------- графика: оружие и прицел (рисуются кодом, пиксельный стиль) ----------
+def draw_gun(surf, g, t):
+    """плазменный бластер от первого лица: детализированный корпус со
+    скошенными панелями, ствол с охлаждением, дульный тормоз, отдача при
+    выстреле, покачивание при ходьбе, вспышка у дула, индикатор ячейки."""
+    f = min(1.0, g["flash_t"] / 0.06)              # сила отдачи/вспышки
+    ph = g["walk_t"]
+    sw_x = math.sin(ph * 8.0) * 6 * g["sway"]
+    sw_y = abs(math.cos(ph * 8.0)) * 5 * g["sway"]
+    cx = W // 2 + int(sw_x)
+    by = H + int(sw_y) + int(16 * f)               # низ оружия (уходит вниз при отдаче)
+
+    dark = (16, 18, 30)
+    metal = (34, 38, 56)
+    metal2 = (50, 56, 80)
+    edge = (88, 96, 126)
+    pulse = 0.6 + 0.4 * math.sin(t * 5.0)
+    neon = tuple(int(c * pulse) for c in (0, 170, 210))
+
+    # ---- ствол: тело, блик слева, тень справа, вентиляционные прорези ----
+    pygame.draw.rect(surf, metal, (cx - 16, by - 208, 32, 150))
+    pygame.draw.rect(surf, edge, (cx - 16, by - 208, 3, 150))     # блик слева
+    pygame.draw.rect(surf, dark, (cx + 11, by - 208, 5, 150))     # тень справа
+    for i in range(4):
+        vy = by - 198 + i * 24
+        pygame.draw.rect(surf, dark, (cx - 11, vy, 9, 7))         # прорези охлаждения
+        pygame.draw.rect(surf, dark, (cx + 2, vy, 9, 7))
+        pygame.draw.rect(surf, metal2, (cx - 11, vy + 7, 9, 1))   # кромки прорезей
+        pygame.draw.rect(surf, metal2, (cx + 2, vy + 7, 9, 1))
+    # неоновый канал по центру ствола
+    pygame.draw.rect(surf, neon, (cx - 3, by - 204, 6, 140))
+    # ---- дульный тормоз: блок, прорези, неоновое кольцо ----
+    pygame.draw.rect(surf, metal2, (cx - 27, by - 224, 54, 20))
+    pygame.draw.rect(surf, edge, (cx - 27, by - 224, 54, 2))
+    pygame.draw.rect(surf, dark, (cx - 27, by - 206, 54, 2))
+    pygame.draw.rect(surf, dark, (cx - 19, by - 219, 8, 10))      # прорезь слева
+    pygame.draw.rect(surf, dark, (cx + 11, by - 219, 8, 10))      # прорезь справа
+    pygame.draw.rect(surf, neon, (cx - 23, by - 212, 46, 2))      # неоновое кольцо
+    # ---- корпус: трапеция со скошенными боковыми панелями ----
+    body = [(cx - 92, by), (cx - 78, by - 112), (cx + 78, by - 112), (cx + 92, by)]
+    pygame.draw.polygon(surf, metal, body)
+    pygame.draw.polygon(surf, dark,
+                        [(cx - 78, by - 112), (cx + 78, by - 112),
+                         (cx + 74, by - 104), (cx - 74, by - 104)])   # верхняя плита
+    pygame.draw.polygon(surf, edge,
+                        [(cx - 78, by - 112), (cx + 78, by - 112),
+                         (cx + 78, by - 110), (cx - 78, by - 110)])   # блик кромки
+    pygame.draw.polygon(surf, dark,                               # левая скошенная панель
+                        [(cx - 92, by), (cx - 78, by - 112),
+                         (cx - 66, by - 108), (cx - 76, by)])
+    pygame.draw.polygon(surf, dark,                               # правая скошенная панель
+                        [(cx + 92, by), (cx + 78, by - 112),
+                         (cx + 66, by - 108), (cx + 76, by)])
+    # швы панелей
+    pygame.draw.line(surf, dark, (cx - 52, by - 104), (cx - 58, by - 12), 2)
+    pygame.draw.line(surf, dark, (cx + 52, by - 104), (cx + 58, by - 12), 2)
+    # горизонтальная неон-полоса по корпусу
+    pygame.draw.rect(surf, neon, (cx - 60, by - 66, 120, 3))
+    # вентиляционные щели в нижней части корпуса
+    for i in range(3):
+        pygame.draw.rect(surf, dark, (cx - 44 + i * 10, by - 44, 6, 18))
+        pygame.draw.rect(surf, dark, (cx + 24 + i * 10, by - 44, 6, 18))
+    # ---- индикатор ячейки питания: пульсирует, краснеет при пустом магазине ----
+    ec = GREEN if g["ammo"] > 5 else RED
+    cpulse = 0.55 + 0.45 * math.sin(t * 6.0)
+    ec = tuple(int(c * cpulse) for c in ec)
+    pygame.draw.rect(surf, (10, 12, 22), (cx - 20, by - 84, 40, 30))   # окно
+    pygame.draw.rect(surf, ec, (cx - 16, by - 80, 32, 22))             # ячейка
+    for i in range(1, 3):                                              # сегменты ячейки
+        pygame.draw.rect(surf, (10, 12, 22), (cx - 16 + i * 11, by - 80, 2, 22))
+    pygame.draw.rect(surf, metal2, (cx - 20, by - 84, 40, 30), 2)      # рамка окна
+    # ---- перчатки: пурпурные вставки с манжетами и швами пальцев ----
+    for sgn in (-1, 1):
+        gx = cx + sgn * 82
+        pygame.draw.rect(surf, (150, 36, 135), (gx - 13, by - 96, 26, 96))
+        pygame.draw.rect(surf, (96, 22, 88), (gx - 13, by - 96, 26, 6))    # манжета
+        for i in range(3):                                                  # швы пальцев
+            pygame.draw.line(surf, (96, 22, 88),
+                             (gx - 10, by - 78 + i * 20),
+                             (gx + 10, by - 78 + i * 20), 2)
+    # ---- вспышка выстрела у дула ----
+    if f > 0.05:
+        mx, my = cx, by - 224
+        pygame.draw.circle(surf, (255, 150, 40), (mx, my), int(30 * f))
+        pygame.draw.circle(surf, (255, 220, 120), (mx, my), int(19 * f))
+        pygame.draw.circle(surf, WHITE, (mx, my), int(9 * f))
+        pygame.draw.polygon(surf, (255, 235, 160),
+                            [(mx - 7, my), (mx + 7, my), (mx, my - int(46 * f))])
+
+
+def draw_cross(surf, g):
+    """прицел: точки-риски расходятся после выстрела, краснеют без патронов."""
+    cx, cy = W // 2, H // 2
+    f = g["shoot_cool"] / max(0.01, g["cool"])
+    gap = int(7 + 13 * f)
+    col = RED if g["ammo"] <= 0 else GREEN
+    pygame.draw.rect(surf, col, (cx - 1, cy - 1, 3, 3))            # точка в центре
+    pygame.draw.rect(surf, col, (cx - 1, cy - gap - 9, 3, 9))      # вверх
+    pygame.draw.rect(surf, col, (cx - 1, cy + gap, 3, 9))          # вниз
+    pygame.draw.rect(surf, col, (cx - gap - 9, cy - 1, 9, 3))      # влево
+    pygame.draw.rect(surf, col, (cx + gap, cy - 1, 9, 3))          # вправо
+
+
+# ---------- помощники интерфейса: неоновый текст, панели, иконки ----------
+_NEON_CACHE = {}
+
+
+def neon_text(font, text, color, glow=None, pad=16):
+    """Текст с мягким неоновым свечением (ореол + размытие), кэшируется."""
+    if glow is None:
+        glow = color
+    key = (id(font), text, tuple(color), tuple(glow), pad)
+    cached = _NEON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    txt = font.render(text, True, color)
+    w, h = txt.get_size()
+    halo = pygame.Surface((w + pad * 2, h + pad * 2), pygame.SRCALPHA)
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2),
+                   (-2, 2), (2, -2), (-4, 0), (4, 0), (0, -4), (0, 4)):
+        c2 = font.render(text, True, glow)
+        c2.set_alpha(24)
+        halo.blit(c2, (pad + dx, pad + dy))
+    small = pygame.transform.scale(
+        halo, (max(1, halo.get_width() // 4), max(1, halo.get_height() // 4)))
+    blur = pygame.transform.smoothscale(small, halo.get_size())
+    surf = pygame.Surface(halo.get_size(), pygame.SRCALPHA)
+    surf.blit(blur, (0, 0))
+    surf.blit(blur, (0, 0))          # второй проход — плотнее свечение
+    surf.blit(txt, (pad, pad))
+    _NEON_CACHE[key] = surf
+    return surf
+
+
+def draw_panel(ov, x, y, w, h, fill=(8, 10, 24, 190),
+               border=(70, 200, 230), radius=10):
+    """Полупрозрачная панель с неоновой рамкой на оверлее (SRCALPHA)."""
+    r = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(ov, (*border, 55), r.inflate(8, 8), 3,
+                     border_radius=radius + 4)
+    pygame.draw.rect(ov, fill, r, border_radius=radius)
+    pygame.draw.rect(ov, (*border, 235), r, 2, border_radius=radius)
+    return r
+
+
+def draw_coin(surf, cx, cy, r=8):
+    """Монета кредитов (жёлтый диск с ободком)."""
+    pygame.draw.circle(surf, YELLOW, (cx, cy), r)
+    pygame.draw.circle(surf, (170, 130, 40), (cx, cy), r, 2)
+    pygame.draw.circle(surf, (255, 245, 200), (cx, cy), max(1, r - 4), 1)
+
+
+def draw_icon(surf, key, cx, cy):
+    """Процедурная иконка прокачки (~30 px)."""
+    if key == "max_hp":                                   # сердце
+        pygame.draw.circle(surf, RED, (cx - 6, cy - 4), 7)
+        pygame.draw.circle(surf, RED, (cx + 6, cy - 4), 7)
+        pygame.draw.polygon(surf, RED, [(cx - 12, cy - 1), (cx + 12, cy - 1),
+                                        (cx, cy + 13)])
+        pygame.draw.circle(surf, (255, 190, 190), (cx - 7, cy - 6), 2)
+    elif key == "damage":                                 # молния
+        pygame.draw.polygon(surf, YELLOW,
+                            [(cx + 3, cy - 14), (cx - 8, cy + 2), (cx - 1, cy + 2),
+                             (cx - 3, cy + 14), (cx + 8, cy - 2), (cx + 1, cy - 2)])
+    elif key == "firerate":                               # двойная шеврон
+        for off in (-7, 3):
+            pygame.draw.polygon(surf, CYAN,
+                                [(cx + off - 3, cy - 8), (cx + off + 5, cy),
+                                 (cx + off - 3, cy + 8), (cx + off, cy + 8),
+                                 (cx + off + 8, cy), (cx + off, cy - 8)])
+    elif key == "speed":                                  # стрела со шлейфом
+        pygame.draw.polygon(surf, GREEN, [(cx + 13, cy), (cx + 1, cy - 9),
+                                          (cx + 1, cy + 9)])
+        pygame.draw.line(surf, GREEN, (cx - 13, cy - 4), (cx - 5, cy - 4), 2)
+        pygame.draw.line(surf, GREEN, (cx - 13, cy + 4), (cx - 5, cy + 4), 2)
+    elif key == "ammo":                                   # гильза
+        pygame.draw.rect(surf, ORANGE, (cx - 5, cy - 3, 10, 14), border_radius=2)
+        pygame.draw.polygon(surf, (255, 205, 130),
+                            [(cx - 5, cy - 3), (cx + 5, cy - 3), (cx, cy - 12)])
+        pygame.draw.rect(surf, (130, 90, 35), (cx - 5, cy + 7, 10, 4))
+
+
+# иконки UI: белые RGBA PNG 96x96, base64 (из SVG пользователя)
+ICONS_B64 = {
+    'esc_key':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wCD////AJf/////i////wAD////Lf///5b////Z/////I//////i////wAD////Lf///5b////Z/////If/////A/////7////b////mf///ymH////AIP///8Al/////+J////AAL///8I////lf////2S/////4n///8AAv///wj///+V/////Y3/////Av////z///+V////BoX///8Ag////wCX/////4j///8AAf///wj////ClP////+I////AAH///8I////wpH/////Af///77///8HhP///wCD////AJf/////iP///wAA////kpX/////iP///wAA////kpP/////AP///5aE////AIP///8Al/////+H////AAH///8x/////pX/////h////wAB////Mf////6T/////wH////8////L4P///8Ag////wCX/////4f///8AAP///5OW/////4f///8AAP///5OV/////wD///+Ug////wCD////AJf/////h////wAA////3Zb/////h////wAA////3ZX/////AP///9KD////AIP///8Al/////+H////AAD////9lv////+H////AAD////9lf////8A////8YP///8Ag////wCH/////5f///8Ah/////+X////AIf/////h////wCH/////4P///8Ag////wCH/////5f///8Ah/////+X////AIf/////h////wCH/////4P///8Ag////wCH/////5f///8Ah/////+X////AIf/////h////wCH/////4P///8Ag////wCH/////5f///8Ah/////+X////AIf/////h////wCH/////4P///8Ag////wCH/////5f///8Ah/////+X////AIf/////k////wCD////AIf/////l////wCH/////5f///8Ah/////+T////AIP///8Ah/////+X////AIf/////l////wCH/////5P///8Ag////wCH/////5f///8Ah/////+X////AIf/////k////wCD////AJf/////h////wAA/////Y7/////A/////7////b////mf///ymL////AIf/////k////wCD////AJf/////h////wAA////3ZH/////Av////z///+V////Bon///8Ah/////+T////AIP///8Al/////+H////AAD///+ek/////8B////vv///weI////AIf/////k////wCD////AJf/////h////wAB////Nv////6T/////wD///+WiP///wCH/////5P///8Ag////wCX/////4j///8AAP///6KT/////wH////8////L4f///8Ah/////+T////AIP///8Al/////+I////AAH///8K////x5P/////AP///5SH////AIf/////k////wCD////AJf/////if///wAC////Cv///57////9kf////8A////0of///8Ah/////+T////AIP///8Al/////+L////AAP///8v////l////9T////xjv////8A////8Yf///8Ah/////+T////AIP///8Ah/////+n////AIf/////h////wCH/////5P///8Ag////wCH/////6f///8Ah/////+H////AIf/////k////wCD////AIf/////p////wCH/////4f///8Ah/////+T////AIP///8Ah/////+n////AIf/////h////wCH/////5P///8Ag////wCH/////6f///8Ah/////+H////AIf/////h////wCH/////4P///8Ag////wCH/////6f///8Ah/////+H////AIf/////h////wCH/////4P///8Ag////wCH/////6f///8Ah/////+H////AIf/////h////wCH/////4P///8Ag////wCH/////6f///8Ah/////+H////AIf/////h////wCH/////4P///8Ag////wCX/////4f///8Alv////8A/////If///8AAP////2V/////wD////8g////wCD////AJf/////h////wCW/////wD////bh////wAA////3ZX/////AP///9uD////AIP///8Al/////+H////AJb/////AP///5KH////AAD///+elf////8A////koP///8Ag////wCX/////4f///8Alf////8B/////v///y+H////AAH///82/////pP/////Af////7///8vg////wCD////AJf/////h////wCV/////wD///+bif///wAA////opP/////AP///5uE////AIP///8Al/////+H////AJT/////Af///8D///8Jif///wAB////Cv///8eR/////wH////A////CYT///8Ag////wCX/////4f///8Akv////8C/////f///5j///8Hi////wAC////Cv///57////9jf////8C/////f///5j///8Hhf///wCD////AJf/////h////wCP/////wP////7////1////5X///8uj////wAD////L////5f////U////8Yf/////A/////v////X////lf///y6H////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A',
+    'fs_on':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AJ////8Ah/////+P////AIf/////n////wCf////AIf/////j////wCH/////5////8An////wCH/////4////8Ah/////+f////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wA=',
+    'fs_off':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AIf/////p////wCH/////5P///8Ak////wCH/////6f///8Ah/////+T////AJP///8Ah/////+n////AIf/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AJP///8Ak/////+P////AJP/////k////wCT////AJP/////j////wCT/////5P///8Ak////wCT/////4////8Ak/////+T////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wA=',
+    'btn_exit':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xT///9H////d////5r////A////1v////CD/////wb////o////0v///7j///+e////df///03///8Upv///wCi////AAP///8L////Uv///5v////bkP////8E/////f///9X///+U////Uv///wui////AJ////8AA////wH///9G////p/////OX/////wL////y////pv///0Og////AJ3///8AAv///wv///9u////253/////Av///9n///9s////CJ3///8Am////wAC////C////3b////qof////8C////6f///3T///8Im////wCa////AAH///9Y////5qX/////Af///+H///9Ymv///wCY////AAH///8e////van/////Af///7f///8emP///wCX////AAH///9b////8av/////Af////H///9el////wCV////AAH///8I////mo//////Bf///93///+k////c////1D///8y////FIL///8ABv///wP///8d////O////1v///97////sv///++P/////wH///+c////B5X///8AlP///wAB////Ff///8mM/////wP////8////v////2b///8djv///wAD////Av///y////9z////0o3/////Af///8T///8RlP///wCT////AAH///8e////3Iv/////Av///+r///99////GZX///8AAv///zL///+Z////84v/////Af///9j///8gk////wCS////AAH///8n////5Yr/////Av///+b///9s////Cpn///8AAv///xX///+G////84r/////Af///+f///8okv///wCR////AAH///8n////5on/////Av////n///+D////Cp3///8AAv///xn///+n/////on/////Af///+f///8jkf///wCQ////AAH///8Z////44n/////Af///8f///8sof///wAB////Qv///+GJ/////wH////b////FJD///8Aj////wAB////CP///8iI/////wL////+////jf///wSj////AAH///8P////q4n/////Af///8D///8Fj////wCP////AAD///+diP////8B////+f///1qn////AAD///+Fif////8A////mo////8Ajv///wAA////YYj/////Af////L///9BxP///wCN////AAH///8f////8of/////Af////D///84xf///wCN////AAD///+8h/////8B////9f///zzG////AIz///8AAP///1SH/////wH////+////Vsf///8Ai////wAB////Cf///+GH/////wD///+LyP///wCL////AAD///96h/////8B////xv///wTI////AIr///8AAf///wj////rhv////8B////9////yXJ////AIr///8AAP///2uH/////wD///+Byv///wCJ////AAH///8D////3ob/////Af///+T///8Isv///wAA////fZb///8Aif///wAA////Sof/////AP///2Sz////AAH/////////fZX///8Aif///wAA////pob/////Af///+T///8Fs////wCB/////wD///99lP///wCI////AAH///8M////94b/////AP///3S0////AIL/////AP///32T////AIj///8AAP///1GG/////wH////3////E7T///8Ag/////8A////fZL///8AiP///wAA////nYb/////AP///6+1////AIT/////AP///32R////AIj///8AAP///9yG/////wD///9atf///wCF/////wD///99kP///wCH////AAH///8U/////oX/////Af////3///8Ttf///wCG/////wD///99j////wCH////AAD///9Ghv////8A////zLb///8Ah/////8A////fY7///8Ah////wAA////cYb/////AP///5e2////AIj/////AP///32N////AIf///8AAP///56G/////wD///9ftv///wCJ/////wD///99jP///wCH////AAD////Chv////8A////Pbb///8Aiv////8A////fYv///8Ah////wAA////2Ib/////AP///xWW////AKv/////AP///32K////AIf///8AAP///+2G/////5f///8ArP////8A////fYn///8Ah////wCG/////wD////xl////wCt/////wD///99iP///wCH////AIb/////AP///+SX////AK7/////AP///32H////AIf///8Ahv////8A////4pf///8Arv////8A////j4f///8Ah////wAA////+IX/////AP////CX////AK3/////AP///4+I////AIf///8AAP///++F/////wH////+////BZb///8ArP////8A////j4n///8Ah////wAA////24b/////AP///x+W////AKv/////AP///4+K////AIf///8AAP///8OG/////wD///86tv///wCK/////wD///+Pi////wCH////AAD///+ghv////8A////Y7b///8Aif////8A////j4z///8Ah////wAA////eYb/////AP///5C2////AIj/////AP///4+N////AIf///8AAP///0yG/////wD////Ntv///wCH/////wD///+Pjv///wCH////AAD///8Vhv////8B/////v///xK1////AIb/////AP///4+P////AIj///8AAP///96G/////wD///9Vtf///wCF/////wD///+PkP///wCI////AAD///+Zhv////8A////r7X///8AhP////8A////j5H///8AiP///wAA////Tob/////Af////r///8StP///wCD/////wD///+Pkv///wCI////AAH///8J////9Yb/////AP///2+0////AIL/////AP///4+T////AIn///8AAP///6iG/////wH////b////ArP///8Agf////8A////j5T///8Aif///wAA////S4f/////AP///2Sz////AAH/////////j5X///8Aif///wAB////Af///96G/////wH////f////BrL///8AAP///4+W////AIr///8AAP///2+H/////wD///+Byv///wCK////AAH///8L////7Yb/////Af////j///8oyf///wCL////AAD///92h/////8B////yP///wPI////AIv///8AAf///wf////jh/////8A////h8j///8AjP///wAA////YYf/////Af////7///9Xx////wCN////AAD///+5h/////8B////9f///0HG////AI3///8AAf///xv////zh/////8B////9P///zjF////AI7///8AAP///2KI/////wH////x////PsT///8Aj////wAA////o4j/////Af////n///9cp////wAB////g/////6I/////wD///+cj////wCP////AAH///8G////yIj/////Av////7///+M////BKP///8AAf///xD///+wif////8B////wv///wWP////AJD///8AAf///xf////jif////8B////yv///ymh////AAH///9I////34n/////Af///9v///8UkP///wCR////AAH///8p////6In/////Av////j///+M////CZ3///8AAf///xj///+liv////8B////5f///yOR////AJL///8AAf///yn////oiv////8C////4////27///8Imf///wAC////Fv///4X////1iv////8B////5P///yaS////AJP///8AAf///yH////Zi/////8C////5P///4L///8elf///wAC////LP///5b////1i/////8B////2////x2T////AJT///8AAf///xL////FjP////8D/////f///7v///9i////Io////8AAv///yr///98////0Y3/////Af///8j///8UlP///wCV////AAH///8I////n4//////Bf///+X///+k////cv///1P///81////F4P///8QBf///xn///86////WP///37///+u////6Y//////Af///5f///8Hlf///wCX////AAH///9g////8qv/////Af////D///9Wl////wCY////AAH///8g////uqn/////Af///7n///8cmP///wCa////AAH///9d////5qX/////Af///+T///9Qmv///wCb////AAL///8J////ev///+qh/////wL////p////c////wub////AJ3///8AAv///wj///9v////2p3/////Av///9r///9r////C53///8AoP///wAC////Rf///6n////zl/////8C////8////6P///9FoP///wCi////AAT///8M////Vf///5f////Z/////pD/////A////9f///+a////Tv///wqi////AKb///8ABv///xf///9P////d////5////+6////0////+mD////7gb////r////1f///77///+Y////df///0T///8Spv///wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A',
+    'snd_off':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xD///9C////df///6L///+9////1f///+2D/////wb////r////1P///7v///+g////cv///0D///8Ppv///wCi////AAP///8J////Sv///5f////ckP////8E/////v///9r///+X////R////wei////AJ////8AA////wH///9K////pf////WX/////wP////1////o////0j///8Bn////wCd////AAL///8L////cf///9+d/////wL////e////b////wud////AJv///8AAv///wj///90////76H/////Av///+v///9w////BZv///8Amv///wAB////Wf///+Gl/////wH////g////V5r///8AmP///wAB////Iv///76p/////wH///+4////IJj///8Al////wAB////Yf////Sr/////wH////y////XZf///8Alf///wAB////B////56P/////wb////m////p////3f///9M////Lf///xP///8Egf///wAG////Bf///xT///8v////Tf///3n///+q////6I//////Af///5r///8Glf///wCU////AAH///8X////yYz/////A/////3////C////aP///yeP////AAP///8p////bf///8b////9jP////8B////yP///xaU////AJP///8AAf///x/////ei/////8C////7P///4v///8dlf///wAC////If///47////ui/////8B////3f///x6T////AJL///8AAf///yj////niv////8C////7////3r///8Lmf///wAC////C////4D////ziv////8B////5v///yeS////AJH///8AAf///yj////nif////8C////+////4z///8Tnf///wAC////FP///5X////7if////8B////5v///yOR////AJD///8AAf///xj////jif////8B////0////zeh////AAH///85////14n/////Af///9v///8UkP///wCP////AAH///8H////yIn/////Af///57///8Jo////wAB////Cv///6CJ/////wH////B////BY////8Aj////wAA////pIj/////Af////z///9rp////wAB////bv////yI/////wD///+bj////wCO////AAD///9kiP////8B////9f///0ep////AAH///9M////+Yj/////AP///2OO////AI3///8AAf///x7////1h/////8B////9f///0ar////AAH///9H////+Yf/////Af////P///8cjf///wCN////AAD///+4h/////8B/////P///0yt////AAH///9Q/////If/////AP///7SN////AIz///8AAP///1iI/////wD///9qr////wAA////d4j/////AP///1GM////AIv///8AAf///wf////gh/////8A////oLH///8AAP///6WH/////wH////a////Bov///8Ai////wAA////dIf/////Af///9j///8Gsf///wAB////Cf///9mH/////wD///9xi////wCK////AAH///8P////74b/////Af////z///82s////wAB////OP////yG/////wH////s////C4r///8Aiv///wAA////dIf/////AP///5C1////AAD///+Sh/////8A////cor///8Aif///wAB////Af///9yG/////wH////u////ErX///8AAf///xT////vhv////8A////14r///8Aif///wAA////RYf/////AP///3q3////AAD///+Ah/////8A////Qon///8Aif///wAA////oob/////Af///+7///8Nt////wAB////Df////CG/////wD///+fif///wCI////AAH///8J////8ob/////AP///4u5////AAD///+Shv////8B////8f///weI////AIj///8AAP///1CG/////wH////9////Irn///8AAf///yb////+hv////8A////Toj///8AiP///wAA////lYb/////AP///8C7////AAD////Chv////8A////lIj///8AiP///wAA////14b/////AP///2y7////AAD///9vhv////8A////1oj///8Ah////wAA////F4f/////AP///ya7////AAD///8phv////8B/////v///xaH////AIf///8AAP///0qG/////wD////hvf///wAA////5Yb/////AP///0eH////AIf///8AAP///3WG/////wD///+jvf///wAA////p4b/////AP///3OH////AIf///8AAP///56G/////wD///93vf///wAA////eob/////AP///5yH////AIf///8AAP///76G/////wD///9Svf///wAA////U4b/////AP///7yH////AIf///8AAP///9qG/////wD///8svf///wAA////NIb/////AP///9mH////AIf///8AAP///++G/////wD///8Zvf///wAA////Hob/////AP///+yH////AIf///8Ah/////8A////A73///8AAP///w6G/////wD////wh////wCH////AIf/////vv///wAA////Bob/////AP////qH////AIf///8Ah/////++////AAD///8Ghv////8A////+of///8Ah////wCH/////wD///8Dvf///wAA////Dob/////AP////CH////AIf///8AAP///++G/////wD///8Zvf///wAA////Hob/////AP///+yH////AIf///8AAP///9qG/////wD///8svf///wAA////NIb/////AP///9mH////AIf///8AAP///76G/////wD///9Svf///wAA////U4b/////AP///7yH////AIf///8AAP///56G/////wD///93vf///wAA////eob/////AP///5yH////AIf///8AAP///3WG/////wD///+jvf///wAA////p4b/////AP///3OH////AIf///8AAP///0qG/////wD////hvf///wAA////5Yb/////AP///0eH////AIf///8AAP///xeH/////wD///8mu////wAA////KYb/////Af////7///8Wh////wCI////AAD////Xhv////8A////bLv///8AAP///2+G/////wD////WiP///wCI////AAD///+Vhv////8A////wLv///8AAP///8KG/////wD///+UiP///wCI////AAD///9Qhv////8B/////f///yK5////AAH///8m/////ob/////AP///06I////AIj///8AAf///wn////yhv////8A////i7n///8AAP///5KG/////wH////x////B4j///8Aif///wAA////oob/////Af///+7///8Nt////wAB////Df////CG/////wD///+fif///wCJ////AAD///9Fh/////8A////erf///8AAP///4CH/////wD///9Cif///wCJ////AAH///8B////3Ib/////Af///+7///8Ptf///wAB////E////++G/////wD////Xiv///wCK////AAD///90h/////8A////jbX///8AAP///5CH/////wD///9yiv///wCK////AAH///8P////74b/////Af////z///82s////wAB////OP////yG/////wH////s////C4r///8Ai////wAA////dIf/////Af///9j///8Gsf///wAB////Cf///9mH/////wD///9xi////wCL////AAH///8H////3of/////AP///6Cx////AAD///+lh/////8B////3v///waL////AIz///8AAP///1SI/////wD///9qr////wAA////d4j/////AP///1OM////AI3///8AAP///7iH/////wH////8////TK3///8AAf///1D////8h/////8A////tI3///8Ajf///wAB////Hv////WH/////wH////1////Rqv///8AAf///0f////5h/////8B////8////xyN////AI7///8AAP///2SI/////wH////1////R6n///8AAf///0z////5iP////8A////Y47///8Aj////wAA////pIj/////Af////z///9rp////wAB////bv////yI/////wD///+bj////wCP////AAH///8H////yIn/////Af///57///8Jo////wAB////Cv///6CJ/////wH////B////BY////8AkP///wAB////GP///+OJ/////wH////T////N6H///8AAf///zn////Xif////8B////2////xSQ////AJH///8AAf///yj////nif////8C////+////4z///8Tnf///wAC////GP///5X////7if////8B////5v///yOR////AJL///8AAf///yj////niv////8C////7////3r///8Lmf///wAC////C////4D////ziv////8B////5v///yeS////AJP///8AAf///x/////ei/////8C////7P///4v///8dlf///wAC////If///47////ui/////8B////3f///x6T////AJT///8AAf///xf////JjP////8D/////f///8L///9o////J4////8AA////yn///9t////xv////2M/////wH////I////FpT///8Alf///wAB////B////56P/////w/////m////p////3f///9M////Lf///x3///8Q////Bv///wf///8Q////Hv///y////9N////ef///6r////oj/////8B////mv///waV////AJf///8AAf///2H////0q/////8B////8v///12X////AJj///8AAf///yL///++qf////8B////uP///yCY////AJr///8AAf///17////hpf////8B////2////1ea////AJv///8AAv///wj///90////76H/////Av///+v///9w////BZv///8Anf///wAC////C////3H////fnf////8C////3v///2////8Lnf///wCf////AAP///8B////Sv///6X////1l/////8D////9f///6P///9I////AZ////8Aov///wAD////Cf///0r///+Z////3ZD/////BP////7////a////lP///0f///8Hov///wCm////ABH///8Q////Qv///3X///+i////vf///9X////r////7v////r////5////7v///+r////U////u////6D///9y////QP///w+m////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wA=',
+    'btn_play':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xD///9C////df///6L///+9////1f///+2D/////wb////r////1P///7v///+g////cv///0D///8Ppv///wCi////AAP///8J////Sv///5f////ckP////8E/////v///9r///+X////R////wei////AJ////8AA////wH///9K////pf////WX/////wP////1////o////0j///8Bn////wCd////AAL///8L////cf///9+d/////wL////e////b////wud////AJv///8AAv///wj///90////76H/////Av///+v///9w////BZv///8Amv///wAB////Wf///+Gl/////wH////g////V5r///8AmP///wAB////Iv///76p/////wH///+4////IJj///8Al////wAB////Yf////Sr/////wH////y////XZf///8Alf///wAB////B////56P/////wb////n////p////3b///9M////Lf///xn///8Fgf///wAG////Bv///xr///8u////Tv///3j///+o////6I//////Af///5r///8Glf///wCU////AAH///8X////yY3/////Av///8f///9w////Ko////8AAv///yv///9x////zI3/////Af///8j///8WlP///wCT////AAH///8f////3ov/////Av////D///+H////JZX///8AAv///yf///+K////8Yv/////Af///93///8ek////wCS////AAH///8o////54r/////Av///+////94////DZn///8AAv///w7///98////8or/////Af///+b///8nkv///wCR////AAH///8o////54n/////Av////3///+Y////Ep3///8AAv///xP///+Z/////Yn/////Af///+b///8jkf///wCQ////AAH///8Y////44n/////Af///9z///8/of///wAB////Qf///92J/////wH////b////FJD///8Aj////wAB////B////8iJ/////wH///+k////C6P///8AAf///wv///+mif////8B////wf///wWP////AI////8AAP///6SI/////wH////+////dKf///8AAf///3f////+iP////8A////m4////8Ajv///wAA////ZIj/////Af////b///9Pqf///wAB////Uf////eI/////wD///9jjv///wCN////AAH///8e////9Yf/////Af////n///9Gq////wAB////Tf////yH/////wH////z////HI3///8Ajf///wAA////uIf/////Af////z///9Urf///wAB////Wv////6H/////wD///+0jf///wCM////AAD///9YiP////8A////ba////8AAP///3eI/////wD///9RjP///wCL////AAH///8H////4If/////AP///6ix////AAD///+rh/////8B////2v///waL////AIv///8AAP///3SH/////wH////c////DrH///8AAf///w7////dh/////8A////cYv///8Aiv///wAB////D////++G/////wH////8////OJH///8AAf///57///8Jn////wAB////O/////yG/////wH////s////C4r///8Aiv///wAA////dIf/////AP///5aS////AAL/////////0////yef////AAD///+Yh/////8A////cor///8Aif///wAB////Af///9yG/////wH////u////FJL///8Agf////8B////8////1qe////AAH///8V////74b/////AP///9eK////AIn///8AAP///0WH/////wD///92k////wCD/////wH///+e////CZ3///8AAP///3iH/////wD///9Cif///wCJ////AAD///+ihv////8B////7////wyT////AIT/////Af///9P///8nnP///wAB////D/////KG/////wD///+fif///wCI////AAH///8J////8ob/////AP///4qU////AIX/////Af////P///9anP///wAA////i4b/////Af////H///8HiP///wCI////AAD///9Qh/////8A////I5T///8Ah/////8B////nv///wma////AAD///8kh/////8A////Toj///8AiP///wAA////lYb/////AP///8eV////AIj/////Af///9P///8nmv///wAA////yYb/////AP///5SI////AIj///8AAP///9eG/////wD///9vlf///wCJ/////wH////z////Wpn///8AAP///3CG/////wD////WiP///wCH////AAD///8Xh/////8A////JJX///8Ai/////8B////nv///wmX////AAD///8nhv////8B/////v///xaH////AIf///8AAP///0qG/////wD////glv///wCM/////wH////T////J5f///8AAP///+GG/////wD///9Hh////wCH////AAD///91hv////8A////rJb///8Ajf////8B////8////1qW////AAD///+vhv////8A////c4f///8Ah////wAA////nob/////AP///3mW////AI//////Af///57///8JlP///wAA////fIb/////AP///5yH////AIf///8AAP///76G/////wD///9Slv///wCQ/////wH////T////J5P///8AAP///1SG/////wD///+8h////wCH////AAD////ahv////8A////LZb///8Akf////8B////8////1qS////AAD///8uhv////8A////2Yf///8Ah////wAA////74b/////AP///xaW////AJP/////Af///57///8JkP///wAA////F4b/////AP///+yH////AIf///8Ah/////8A////BJb///8AlP////8B////0////yeP////AAD///8Ohv////8A////8If///8Ah////wCH/////5f///8Alf////8B////8////1qO////AAD///8Chv////8A////+of///8Ah////wCH/////5f///8Alf////8B////+P///2uO////AAD///8Chv////8A////+of///8Ah////wCH/////wD///8Elv///wCU/////wH////e////M4////8AAP///w6G/////wD////wh////wCH////AAD////vhv////8A////Fpb///8Ak/////8B////r////w+Q////AAD///8Xhv////8A////7If///8Ah////wAA////2ob/////AP///y2W////AJH/////Af////j///9rkv///wAA////Lob/////AP///9mH////AIf///8AAP///76G/////wD///9Slv///wCQ/////wH////e////M5P///8AAP///1SG/////wD///+8h////wCH////AAD///+ehv////8A////eZb///8Aj/////8B////r////w+U////AAD///98hv////8A////nIf///8Ah////wAA////dYb/////AP///6yW////AI3/////Af////j///9rlv///wAA////r4b/////AP///3OH////AIf///8AAP///0qG/////wD////glv///wCM/////wH////e////M5f///8AAP///+GG/////wD///9Hh////wCH////AAD///8Xh/////8A////JJX///8Ai/////8B////r////w+X////AAD///8nhv////8B/////v///xaH////AIj///8AAP///9eG/////wD///9vlf///wCJ/////wH////4////a5n///8AAP///3CG/////wD////WiP///wCI////AAD///+Vhv////8A////x5X///8AiP////8B////3v///zOa////AAD////Jhv////8A////lIj///8AiP///wAA////UIf/////AP///yOU////AIf/////Af///6////8Pmv///wAA////JIf/////AP///06I////AIj///8AAf///wn////yhv////8A////ipT///8Ahf////8B////+P///2uc////AAD///+Lhv////8B////8f///weI////AIn///8AAP///6KG/////wH////v////DJP///8AhP////8B////3v///zOc////AAH///8P////8ob/////AP///5+J////AIn///8AAP///0WH/////wD///92k////wCD/////wH///+v////D53///8AAP///3iH/////wD///9Cif///wCJ////AAH///8B////3Ib/////Af///+7///8Ukv///wCB/////wH////4////a57///8AAf///xX////vhv////8A////14r///8Aiv///wAA////dIf/////AP///5aS////AAL/////////3v///zOf////AAD///+Yh/////8A////cor///8Aiv///wAB////D////++G/////wH////8////OJH///8AAf///6////8Pn////wAB////O/////yG/////wH////s////C4r///8Ai////wAA////dIf/////Af///9z///8Osf///wAB////Dv///92H/////wD///9xi////wCL////AAH///8H////3of/////AP///6ix////AAD///+rh/////8B////3v///waL////AIz///8AAP///1SI/////wD///9tr////wAA////d4j/////AP///1OM////AI3///8AAP///7iH/////wH////8////VK3///8AAf///1r////+h/////8A////tI3///8Ajf///wAB////Hv////WH/////wH////5////Rqv///8AAf///03////8h/////8B////8////xyN////AI7///8AAP///2SI/////wH////2////T6n///8AAf///1H////3iP////8A////Y47///8Aj////wAA////pIj/////Af////7///90p////wAB////d/////6I/////wD///+bj////wCP////AAH///8H////yIn/////Af///6T///8Lo////wAB////C////6aJ/////wH////B////BY////8AkP///wAB////GP///+OJ/////wH////c////P6H///8AAf///0H////dif////8B////2////xSQ////AJH///8AAf///yj////nif////8C/////f///5j///8Snf///wAC////E////5n////9if////8B////5v///yOR////AJL///8AAf///yj////niv////8C////7////3j///8Nmf///wAC////Dv///3z////yiv////8B////5v///yeS////AJP///8AAf///x/////ei/////8C////8P///4f///8llf///wAC////J////4r////xi/////8B////3f///x6T////AJT///8AAf///xf////Jjf////8C////x////3D///8qj////wAC////K////3H////Mjf////8B////yP///xaU////AJX///8AAf///wf///+ej/////8P////5////6f///92////TP///y3///8Z////EP///wH///8C////EP///xr///8u////Tv///3j///+o////6I//////Af///5r///8Glf///wCX////AAH///9h////9Kv/////Af////L///9dl////wCY////AAH///8i////vqn/////Af///7j///8gmP///wCa////AAH///9e////4aX/////Af///9v///9Xmv///wCb////AAL///8I////dP///++h/////wL////r////cP///wWb////AJ3///8AAv///wv///9x////353/////Av///97///9v////C53///8An////wAD////Af///0r///+l////9Zf/////A/////X///+j////SP///wGf////AKL///8AA////wn///9K////mf///92Q/////wT////+////2v///5T///9H////B6L///8Apv///wAR////EP///0L///91////ov///73////V////6////+7////6////+f///+7////q////1P///7v///+g////cv///0D///8Ppv///wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A',
+    'btn_upgrade':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xb///9L////d////6X////F////2P///++D/////wb////u////1v///8T///+j////dP///0j///8Upv///wCi////AAP///8H////T////5/////bkf////8D////1////5v///9M////BaL///8An////wAD////Af///0L///+j////9Jf/////Av////L///+g////P6D///8Anf///wAC////Cf///2j////anf////8C////2P///2X///8Hnf///wCb////AAL///8I////cf///+mh/////wL////o////cP///wWb////AJr///8AAf///0r////gpf////8B////2////0aa////AJj///8AAf///xr///+zqf////8B////rf///xmY////AJf///8AAf///03////qq/////8B////6v///0qX////AJX///8AAf///wP///+Sj/////8G////5////6f///92////TP///y3///8Z////BYH///8ABv///wb///8a////Lv///07///94////qP///+iP/////wH///+Q////ApX///8AlP///wAB////Ev///7uN/////wL////H////cP///yqP////AAL///8r////cf///8yN/////wH///+6////EZT///8Ak////wAB////GP///9SL/////wL////w////h////yWV////AAL///8n////iv////GL/////wH////S////F5P///8Akv///wAB////H////9yK/////wL////v////eP///w2Z////AAL///8O////fP////KK/////wH////a////HpL///8Akf///wAB////G////92J/////wL////9////mP///xKd////AAL///8T////mf////2J/////wH////b////FJH///8AkP///wAB////Ef///9KJ/////wH////c////P6H///8AAf///0H////dif////8B////z////w6Q////AI////8AAf///wX////Gif////8B////pP///wuj////AAH///8L////pon/////Af///73///8Ej////wCP////AAD///+NiP////8B/////v///3Sn////AAH///93/////oj/////AP///4yP////AI7///8AAP///1OI/////wH////2////T5P///8AAf///1H///9fk////wAB////Uf////eI/////wD///9Qjv///wCN////AAH///8X////7Yf/////Af////n///9Gk////wAD////IP////D////1////KZP///8AAf///03////8h/////8B////6////xWN////AI3///8AAP///66H/////wH////8////VJP///8AAf///wX////Mgf////8B////1v///wmT////AAH///9a/////of/////AP///6uN////AIz///8AAP///1OI/////wD///9tlP///wAA////koP/////AP///6GU////AAD///93iP////8A////Toz///8Ai////wAB////Bv///96H/////wD///+olP///wAA////UYX/////AP///1+U////AAD///+rh/////8B////3f///wWL////AIv///8AAP///2+H/////wH////c////DpP///8AAf///yD////whf////8B////9f///ymT////AAH///8O////3Yf/////AP///26L////AIr///8AAf///wj////mhv////8B/////P///ziT////AAH///8F////zIf/////Af///9b///8Jk////wAB////O/////yG/////wH////m////B4r///8Aiv///wAA////aIf/////AP///5aU////AAD///+Sif////8A////oZT///8AAP///5iH/////wD///9kiv///wCJ////AAH///8B////24b/////Af///+7///8Uk////wAA////UYv/////AP///1+T////AAH///8V////74b/////AP///9WK////AIn///8AAP///0GH/////wD///92k////wAB////IP////CL/////wH////1////KZP///8AAP///3iH/////wD///8/if///wCJ////AAD///+jhv////8B////7////wyS////AAH///8F////zI3/////Af///9b///8Jkv///wAB////D/////KG/////wD///+hif///wCI////AAH///8G////9Ib/////AP///4qT////AAD///+Sj/////8A////oZP///8AAP///4uG/////wH////z////BYj///8AiP///wAA////TIf/////AP///yOS////AAD///9Rkf////8A////X5L///8AAP///ySH/////wD///9KiP///wCI////AAD///+ahv////8A////x5L///8AAf///yD////wkf////8B////9f///ymS////AAD////Jhv////8A////mIj///8AiP///wAA////24b/////AP///2+R////AAH///8F////zJP/////Af///9b///8Jkf///wAA////cIb/////AP///9iI////AIf///8AAP///xiH/////wD///8kkf///wAA////kpX/////AP///6GR////AAD///8nh/////8A////FYf///8Ah////wAA////Sob/////AP///+CR////AAD///9Rl/////8A////X5H///8AAP///+GG/////wD///9Hh////wCH////AAD///94hv////8A////rJD///8AAf///yD////wl/////8B////9f///ymQ////AAD///+vhv////8A////dof///8Ah////wAA////oYb/////AP///3mP////AAH///8F////zJn/////Af///9b///8Jj////wAA////fIb/////AP///5+H////AIf///8AAP///7+G/////wD///9Sj////wAA////kpv/////AP///6GP////AAD///9Uhv////8A////vYf///8Ah////wAA////3Ib/////AP///y2O////AAD///9Rnf////8A////X47///8AAP///y6G/////wD////ah////wCH////AAD////xhv////8A////Fo3///8AAf///yD////wnf////8B////9f///ymN////AAD///8Xhv////8A////6Yf///8Ah////wCH/////wD///8EjP///wAB////Bf///8yf/////wH////W////CYz///8AAP///w6G/////wD////wh////wCH////AIf/////jf///wAA////kqH/////AP///6GM////AAD///8Chv////8A////94f///8Ah////wCH/////77///8AAP///wKG/////wD////3h////wCH////AIf/////AP///wS9////AAD///8Ohv////8A////8If///8Ah////wAA////8Yb/////AP///xa9////AAD///8Xhv////8A////6Yf///8Ah////wAA////3Ib/////AP///y29////AAD///8uhv////8A////2of///8Ah////wAA////v4b/////AP///1K9////AAD///9Uhv////8A////vYf///8Ah////wAA////oYb/////AP///3m9////AAD///98hv////8A////n4f///8Ah////wAA////eIb/////AP///6y9////AAD///+vhv////8A////dof///8Ah////wAA////Sob/////AP///+C9////AAD////hhv////8A////R4f///8Ah////wAA////GIf/////AP///ySL////AKP/////i////wAA////J4f/////AP///xWH////AIj///8AAP///9uG/////wD///9vi////wCj/////4v///8AAP///3CG/////wD////YiP///wCI////AAD///+ahv////8A////x4v///8Ao/////+L////AAD////Jhv////8A////mIj///8AiP///wAA////TIf/////AP///yOK////AKP/////iv///wAA////JIf/////AP///0qI////AIj///8AAf///wb////0hv////8A////ior///8Ao/////+K////AAD///+Lhv////8B////8////wWI////AIn///8AAP///6OG/////wH////v////DIn///8Ao/////+J////AAH///8P////8ob/////AP///6GJ////AIn///8AAP///0GH/////wD///92if///wCj/////4n///8AAP///3iH/////wD///8/if///wCJ////AAH///8B////24b/////Af///+7///8UiP///wCj/////4j///8AAf///xX////vhv////8A////1Yr///8Aiv///wAA////aIf/////AP///5a1////AAD///+Yh/////8A////ZIr///8Aiv///wAB////CP///+aG/////wH////8////OLP///8AAf///zv////8hv////8B////5v///weK////AIv///8AAP///2+H/////wH////c////DrH///8AAf///w7////dh/////8A////bov///8Ai////wAB////Bv///96H/////wD///+osf///wAA////q4f/////Af///93///8Fi////wCM////AAD///9TiP////8A////ba////8AAP///3eI/////wD///9OjP///wCN////AAD///+uh/////8B/////P///1St////AAH///9a/////of/////AP///6uN////AI3///8AAf///xf////th/////8B////+f///0ar////AAH///9N/////If/////Af///+v///8Vjf///wCO////AAD///9TiP////8B////9v///0+p////AAH///9R////94j/////AP///1CO////AI////8AAP///42I/////wH////+////dKf///8AAf///3f////+iP////8A////jI////8Aj////wAB////Bf///8aJ/////wH///+k////C6P///8AAf///wv///+mif////8B////vf///wSP////AJD///8AAf///xH////Sif////8B////3P///z+h////AAH///9B////3Yn/////Af///8////8OkP///wCR////AAH///8b////3Yn/////Av////3///+Y////Ep3///8AAv///xP///+Z/////Yn/////Af///9v///8Ukf///wCS////AAH///8f////3Ir/////Av///+////94////DZn///8AAv///w7///98////8or/////Af///9r///8ekv///wCT////AAH///8Y////1Iv/////Av////D///+H////JZX///8AAv///yf///+K////8Yv/////Af///9L///8Xk////wCU////AAH///8S////u43/////Av///8f///9w////Ko////8AAv///yv///9x////zI3/////Af///7r///8RlP///wCV////AAH///8D////ko//////D////+f///+n////dv///0z///8t////Gf///xD///8B////Av///xD///8a////Lv///07///94////qP///+iP/////wH///+Q////ApX///8Al////wAB////Tf///+qr/////wH////q////Spf///8AmP///wAB////Gv///7Op/////wH///+t////GZj///8Amv///wAB////Sv///+Cl/////wH////b////Rpr///8Am////wAC////CP///3H////pof////8C////6P///3D///8Fm////wCd////AAL///8J////aP///9qd/////wL////Y////Zf///wed////AJ////8AA////wH///9C////o/////SX/////wL////y////oP///z+g////AKL///8AA////wf///9P////n////9uR/////wP////X////m////0z///8Fov///wCm////ABH///8W////S////3f///+l////vf///9b////n////7v////f////2////7v///+b////V////vP///6P///90////SP///xSm////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wA=',
+    'coin':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xD///9C////df///6L///+9////1f///+2D/////wb////r////1P///7v///+g////cv///0D///8Ppv///wCi////AAP///8J////Sv///5f////ckP////8E/////v///9r///+X////R////wei////AJ////8AA////wH///9K////pf////WX/////wP////1////o////0j///8Bn////wCd////AAL///8L////cf///9+d/////wL////e////b////wud////AJv///8AAv///wj///90////76H/////Av///+v///9w////BZv///8Amv///wAB////Wf///+Gl/////wH////g////V5r///8AmP///wAB////Iv///76p/////wH///+4////IJj///8Al////wAB////Yf////Sr/////wH////y////XZf///8Alf///wAB////B////56v/////wH///+a////BpX///8AlP///wAB////F////8mx/////wH////I////FpT///8Ak////wAB////H////96z/////wH////d////HpP///8Akv///wAB////KP///+e1/////wH////m////J5L///8Akf///wAB////KP///+e3/////wH////m////I5H///8AkP///wAB////GP///+O5/////wH////b////FJD///8Aj////wAB////B////8i7/////wH////B////BY////8Aj////wAA////pL3/////AP///5uP////AI7///8AAP///2S//////wD///9jjv///wCN////AAH///8e////9b//////Af////P///8cjf///wCN////AAD///+4wf////8A////tI3///8AjP///wAA////WMP/////AP///1GM////AIv///8AAf///wf////gnf////+H////AJ3/////Af///9r///8Gi////wCL////AAD///90nv////+H////AJ7/////AP///3GL////AIr///8AAf///w/////vnv////+H////AJ7/////Af///+z///8Liv///wCK////AAD///90n/////+H////AJ//////AP///3KK////AIn///8AAf///wH////cmP////8C////0f///0b///8Ek////wCX/////wD////Xiv///wCJ////AAD///9FmP////8B////0P///wuV////AJj/////AP///0KJ////AIn///8AAP///6KY/////wD///9Dlv///wCY/////wD///+fif///wCI////AAH///8J////8pj/////AP///wWW////AJj/////Af////H///8HiP///wCI////AAD///9Qmf////+X////AJn/////AP///06I////AIj///8AAP///5WZ/////5f///8Amf////8A////lIj///8AiP///wAA////15n/////l////wCZ/////wD////WiP///wCH////AAD///8Xmv////+X////AJn/////Af////7///8Wh////wCH////AAD///9Kmv////+H////AKr/////AP///0eH////AIf///8AAP///3Wa/////4f///8Aqv////8A////c4f///8Ah////wAA////npr/////h////wCq/////wD///+ch////wCH////AAD///++mv////+H////AKr/////AP///7yH////AIf///8AAP///9qa/////5P///8AAv///wb///9M////2Jv/////AP///9mH////AIf///8AAP///++a/////5X///8AAf///xD////amv////8A////7If///8Ah////wCb/////5b///8AAP///1Ka/////wD////wh////wCH////AJv/////lv///wAA////E5r/////AP////qH////AIf///8Am/////8A////BZb///8Amv////8A////+of///8Ah////wCb/////wD///9Dlv///wCa/////wD////wh////wCH////AAD////vmv////8B////0f///w2V////AJr/////AP///+yH////AIf///8AAP///9qb/////wL////X////UP///xKT////AJr/////AP///9mH////AIf///8AAP///76q/////4f///8Amv////8A////vIf///8Ah////wAA////nqr/////h////wCa/////wD///+ch////wCH////AAD///91qv////+H////AJr/////AP///3OH////AIf///8AAP///0qq/////4f///8Amv////8A////R4f///8Ah////wAA////F5r/////l////wCZ/////wH////+////Fof///8AiP///wAA////15n/////l////wCZ/////wD////WiP///wCI////AAD///+Vmf////+X////AJn/////AP///5SI////AIj///8AAP///1CZ/////5f///8Amf////8A////Toj///8AiP///wAB////Cf////KY/////5b///8AAP///xOY/////wH////x////B4j///8Aif///wAA////opj/////lv///wAA////Upj/////AP///5+J////AIn///8AAP///0WY/////5X///8AAf///xL////bmP////8A////Qon///8Aif///wAB////Af///9yX/////5P///8AAv///xT///9W////3Zj/////AP///9eK////AIr///8AAP///3Sf/////4f///8An/////8A////cor///8Aiv///wAB////D////++e/////4f///8Anv////8B////7P///wuK////AIv///8AAP///3Se/////4f///8Anv////8A////cYv///8Ai////wAB////B////96d/////4f///8Anf////8B////3v///waL////AIz///8AAP///1TD/////wD///9TjP///wCN////AAD///+4wf////8A////tI3///8Ajf///wAB////Hv////W//////wH////z////HI3///8Ajv///wAA////ZL//////AP///2OO////AI////8AAP///6S9/////wD///+bj////wCP////AAH///8H////yLv/////Af///8H///8Fj////wCQ////AAH///8Y////47n/////Af///9v///8UkP///wCR////AAH///8o////57f/////Af///+b///8jkf///wCS////AAH///8o////57X/////Af///+b///8nkv///wCT////AAH///8f////3rP/////Af///93///8ek////wCU////AAH///8X////ybH/////Af///8j///8WlP///wCV////AAH///8H////nq//////Af///5r///8Glf///wCX////AAH///9h////9Kv/////Af////L///9dl////wCY////AAH///8i////vqn/////Af///7j///8gmP///wCa////AAH///9e////4aX/////Af///9v///9Xmv///wCb////AAL///8I////dP///++h/////wL////r////cP///wWb////AJ3///8AAv///wv///9x////353/////Av///97///9v////C53///8An////wAD////Af///0r///+l////9Zf/////A/////X///+j////SP///wGf////AKL///8AA////wn///9K////mf///92Q/////wT////+////2v///5T///9H////B6L///8Apv///wAR////EP///0L///91////ov///73////V////6////+7////6////+f///+7////q////1P///7v///+g////cv///0D///8Ppv///wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A',
+    'score':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wCu////AAH///88////Sq7///8Arf///wAD////Av///8/////a////Bq3///8Arf///wAA////aIH/////AP///3et////AKz///8AAf///xL////sgf////8B////8////xqs////AIv///8AAP///2qf////AAD///+Rg/////8A////oJ////8AAP///2uL////AIv///8AAv///7T///+f////A5z///8AAf///yv////7g/////8B/////v///zec////AAL///8B////kv///8OL////AIv///8AA////4T/////////s////wmb////AAD///++hf////8B////y////wGa////AAP///8F////qP////////+Ti////wCL////AAD///9Wgf////8B////xv///xGZ////AAD///9Uh/////8A////Y5n///8AAf///wz///+8gf////8A////ZYv///8Ai////wAA////J4L/////Af///9X///8cl////wAB////B////96H/////wH////n////DZf///8AAf///xb////Mgv////8A////Nov///8Ai////wAB////Av////aC/////wH////g////J5b///8AAP///3yJ/////wD///+Mlv///wAB////H////9mC/////wH////9////Cov///8AjP///wAA////y4P/////Af///+z///82lP///wAB////Hf////WJ/////wH////6////J5T///8AAf///y3////mg/////8A////2oz///8AjP///wAA////nIT/////Af////T///9Ik////wAA////qov/////AP///7mT////AAH///8+////74T/////AP///6uM////AIz///8AAP///26F/////wH////6////XJH///8AAP///zyN/////wD///9Kkf///wAB////UP////eF/////wD///99jP///wCM////AAD///8+hv////8B/////v///3KP////AAH///8C////z43/////Af///9r///8Gj////wAB////Zf////yG/////wD///9NjP///wCM////AAD///8RiP////8A////iI7///8AAP///2iP/////wD///93jv///wAA////eoj/////AP///yCM////AI3///8AAP///+KI/////wH///+f////A4v///8AAf///xL////sj/////8B////8////xqL////AAH///8B////koj/////AP////CN////AI3///8AAP///7SJ/////wH///+z////CYr///8AAP///5GR/////wD///+giv///wAB////Bf///6iJ/////wD////Djf///wCN////AAD///+Eiv////8B////xv///xGI////AAH///8r////+5H/////Af////7///83iP///wAB////DP///7yK/////wD///+Tjf///wCN////AAD///9Wi/////8B////1f///xyH////AAD///++k/////8B////y////wGG////AAH///8W////zIv/////AP///2WN////AI3///8AAP///yeM/////wH////g////J4X///8AAP///1SV/////wD///9jhf///wAB////H////9mM/////wD///82jf///wCN////AAH///8C////9oz/////Af///+z///82g////wAB////B////96V/////wH////n////DYP///8AAf///y3////mjP////8B/////f///wqN////AI7///8AAP///8uN/////wH////0////SIL///8AAP///3yX/////wD///+Mgv///wAB////Pv///++N/////wD////ajv///wCO////AAD///+cjv////8E////+v///1z///8A////Hf////WX/////wT////6////J////wD///9Q////947/////AP///6uO////AI7///8AAP///26P/////wL////+////cv///6qZ/////wL///+5////Zf////yP/////wD///99jv///wCO////AAD///8+v/////8A////TY7///8Ajv///wAA////Eb//////AP///yCO////AI////8AAP///+K9/////wD////wj////wCP////AAD///+0vf////8A////w4////8Aj////wAA////hL3/////AP///5OP////AI////8AAP///1a9/////wD///9lj////wCP////AAD///8nvf////8A////No////8Aj////wAB////Av////a7/////wH////9////Co////8AkP///wAA////y7v/////AP///9qQ////AJD///8AAP///5y7/////wD///+rkP///wCQ////AAD///9uu/////8A////fZD///8AkP///wAA////Prv/////AP///02Q////AJD///8AAP///xG7/////wD///8gkP///wCR////AAD////iuf////8A////8JH///8Akf///wAA////tLn/////AP///8OR////AJH///8AAP///4S5/////wD///+Tkf///wCR////AAD///9Wuf////8A////ZZH///8Akf///wAA////J7n/////AP///zaR////AJH///8AAf///wL////2t/////8B/////f///wqR////AJL///8AAP///8u3/////wD////akv///wCS////AAD///+ct/////8A////q5L///8Akv///wAA////brf/////AP///32S////AJL///8AAP///z63/////wD///9Nkv///wCS////AAD///8Rt/////8A////IJL///8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AJP///8At/////+T////AJP///8At/////+T////AJP///8At/////+T////AJP///8At/////+T////AJP///8AAP////W1/////wD////zk////wCT////AAD////Atf////8A////vJP///8Ak////wAB////O/////qz/////wH////5////OpP///8AlP///wAC////Ov///7f////zr/////8C////8v///7b///85lP///wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wDf////AA==',
+    'snd_on':
+        'AAAKAAAAAAAAAAAAYABgACAo3////wDf////AN////8A3////wDf////AN////8A3////wDf////AKb///8ABv///xb///9L////d////6X////F////2P///++D/////wb////u////1v///8T///+j////dP///0j///8Upv///wCi////AAP///8H////T////5/////bkf////8D////1////5v///9M////BaL///8An////wAD////Af///0L///+j////9Jf/////Av////L///+g////P6D///8Anf///wAC////Cf///2j////anf////8C////2P///2X///8Hnf///wCb////AAL///8I////cf///+mh/////wL////o////cP///wWb////AJr///8AAf///0r////gpf////8B////2////0aa////AJj///8AAf///xr///+zqf////8B////rf///xmY////AJf///8AAf///03////qq/////8B////6v///0qX////AJX///8AAf///wP///+Sj/////8G////5////6f///92////TP///y3///8Z////BIH///8ABv///wX///8a////Lv///07///94////qP///+iP/////wH///+Q////ApX///8AlP///wAB////Ev///7uM/////wP////+////x////3D///8qj////wAC////K////3H////Ijf////8B////uv///xGU////AJP///8AAf///xj////Ui/////8C////8P///4f///8ilf///wAC////J////4r////xi/////8B////0v///xeT////AJL///8AAf///x/////civ////8C////6v///3f///8Nmf///wAC////Dv///3j////riv////8B////2v///x6S////AJH///8AAf///xv////dif////8C////+////4////8Phv///wAG////Bv///z////93////qf///8X////e////9oH/////Bv////X////c////xP///6b///91////PP///wWG////AAL///8Q////lf////uJ/////wH////b////FJH///8AkP///wAB////Ef///9KJ/////wH////X////L4X///8AA////wb///9T////sf////iN/////wP////3////r////1L///8Fhf///wAB////Mf///9iJ/////wH////P////DpD///8Aj////wAB////Bf///8aJ/////wH///+j////C4T///8AAv///xn///+K////8JP/////Av///+////+I////F4T///8AAf///wv///+lif////8B////vf///wSP////AI////8AAP///42I/////wH////8////aYT///8AAv///w////+S////+Zf/////Av////j///+M////D4T///8AAf///2z////8iP////8A////jI////8Ajv///wAA////U4j/////Af////b///9OhP///wAB////Vf///+ab/////wH////k////ToT///8AAf///1D////3iP////8A////UI7///8Ajf///wAB////F////+2H/////wH////3////RoP///8AAf///wn///+fn/////8B////mf///weD////AAH///9H////+Yf/////Af///+v///8Vjf///wCN////AAD///+uh/////8B/////P///02D////AAH///8d////0qH/////Af///8////8cg////wAB////Vf////yH/////wD///+rjf///wCM////AAD///9TiP////8A////Z4P///8AAf///zD////lo/////8B////5P///y6D////AAD///9uiP////8A////Toz///8Ai////wAB////Bv///96H/////wD///+bg////wAB////LP///+6l/////wH////q////J4P///8AAP///6CH/////wH////d////BYv///8Ai////wAA////b4f/////Af///9n///8Lgv///wAB////I////+in/////wH////j////G4L///8AAf///wz////ah/////8A////bov///8Aiv///wAB////CP///+aG/////wH////8////MoL///8AAf///wr////Vqf////8B////0v///wmC////AAH///80/////Ib/////Af///+b///8Hiv///wCK////AAD///9oh/////8A////loP///8AAP///6ar/////wD///+jg////wAA////mIf/////AP///2SK////AIn///8AAf///wH////bhv////8B////7v///xSC////AAD///9Srf////8A////T4L///8AAf///xX////vhv////8A////1Yr///8Aif///wAA////QYf/////AP///3SC////AAH///8N////6q3/////Af///+f///8Ngv///wAA////d4f/////AP///z+J////AIn///8AAP///6OG/////wH////v////CoL///8AAP///4qv/////wD///+Ggv///wAB////C/////CG/////wD///+hif///wCI////AAH///8G////9Ib/////AP///4eC////AAH///8c////9a//////Af////T///8Zgv///wAA////i4b/////Af////P///8FiP///wCI////AAD///9Mhv////8B////+////xuC////AAD///+Fsf////8A////g4L///8AAf///x3////8hv////8A////Soj///8AiP///wAA////mob/////AP///76C////AAH///8M////77H/////Af///+7///8Lgv///wAA////wob/////AP///5iI////AIj///8AAP///9uG/////wD///9vgv///wAA////X7P/////AP///1yC////AAD///9whv////8A////2Ij///8Ah////wAA////GIf/////AP///ySC////AAD///+ws/////8A////rYL///8AAP///yeH/////wD///8Vh////wCH////AAD///9Khv////8A////4IL///8AAf///wn////zs/////8B////8f///weC////AAD////hhv////8A////R4f///8Ah////wAA////eIb/////AP///6yC////AAD///88tf////8A////O4L///8AAP///6+G/////wD///92h////wCH////AAD///+hhv////8A////eYL///8AAP///3W1/////wD///9zgv///wAA////e4b/////AP///5+H////AIf///8AAP///7+G/////wD///9Qgv///wAA////pbX/////AP///6KC////AAD///9Thv////8A////vYf///8Ah////wAA////3Ib/////AP///yuC////AAD////Ltf////8A////yoL///8AAP///y2G/////wD////ah////wCH////AAD////xhv////8A////FoL///8AAP///+K1/////wD////ggv///wAA////F4b/////AP///+mH////AIf///8Ah/////8A////BIL///8AAP////e1/////wD////wgv///wAA////Dob/////AP////CH////AIf///8Ah/////+D////ALb/////AP////qC////AAD///8Chv////8A////94f///8Ah////wCH/////4P///8Atv////8A////+oL///8AAP///wKG/////wD////3h////wCH////AIf/////AP///wSC////AAD////3tf////8A////8IL///8AAP///w6G/////wD////wh////wCH////AAD////xhv////8A////FoL///8AAP///+K1/////wD////ggv///wAA////F4b/////AP///+mH////AIf///8AAP///9yG/////wD///8rgv///wAA////y7X/////AP///8qC////AAD///8thv////8A////2of///8Ah////wAA////v4b/////AP///1CC////AAD///+ltf////8A////ooL///8AAP///1OG/////wD///+9h////wCH////AAD///+hhv////8A////eYL///8AAP///3W1/////wD///9zgv///wAA////e4b/////AP///5+H////AIf///8AAP///3iG/////wD///+sgv///wAA////PLX/////AP///zuC////AAD///+vhv////8A////dof///8Ah////wAA////Sob/////AP///+CC////AAH///8J////87P/////Af////H///8Hgv///wAA////4Yb/////AP///0eH////AIf///8AAP///xiH/////wD///8kgv///wAA////sLP/////AP///62C////AAD///8nh/////8A////FYf///8AiP///wAA////24b/////AP///2+C////AAD///9fs/////8A////XIL///8AAP///3CG/////wD////YiP///wCI////AAD///+ahv////8A////voL///8AAf///wz////vsf////8B////7v///wuC////AAD////Chv////8A////mIj///8AiP///wAA////TIb/////Af////v///8bgv///wAA////hbH/////AP///4OC////AAH///8d/////Ib/////AP///0qI////AIj///8AAf///wb////0hv////8A////h4L///8AAf///xz////1r/////8B////9P///xmC////AAD///+Lhv////8B////8////wWI////AIn///8AAP///6OG/////wH////v////CoL///8AAP///4qv/////wD///+Ggv///wAB////C/////CG/////wD///+hif///wCJ////AAD///9Bh/////8A////dIL///8AAf///w3////qrf////8B////5////w2C////AAD///93h/////8A////P4n///8Aif///wAB////Af///9uG/////wH////u////FIL///8AAP///1Kt/////wD///9Pgv///wAB////Ff///++G/////wD////Viv///wCK////AAD///9oh/////8A////loP///8AAP///6ar/////wD///+jg////wAA////mIf/////AP///2SK////AIr///8AAf///wj////mhv////8B/////P///zKC////AAH///8K////1an/////Af///9L///8Jgv///wAB////NP////yG/////wH////m////B4r///8Ai////wAA////b4f/////Af///9n///8Lgv///wAB////I////+in/////wH////j////G4L///8AAf///wz////ah/////8A////bov///8Ai////wAB////Bv///96H/////wD///+bg////wAB////LP///+6l/////wH////q////J4P///8AAP///6CH/////wH////d////BYv///8AjP///wAA////U4j/////AP///2eD////AAH///8w////5aP/////Af///+T///8ug////wAA////boj/////AP///06M////AI3///8AAP///66H/////wH////8////TYP///8AAf///x3////Sof////8B////z////xyD////AAH///9V/////If/////AP///6uN////AI3///8AAf///xf////th/////8B////9////0aD////AAH///8J////n5//////Af///5n///8Hg////wAB////R/////mH/////wH////r////FY3///8Ajv///wAA////U4j/////Af////b///9OhP///wAB////Vf///+ab/////wH////k////ToT///8AAf///1D////3iP////8A////UI7///8Aj////wAA////jYj/////Af////z///9phP///wAC////D////5L////5l/////8C////+P///4z///8PhP///wAB////bP////yI/////wD///+Mj////wCP////AAH///8F////xon/////Af///6P///8LhP///wAC////Gf///4r////wk/////8C////7////4j///8XhP///wAB////C////6WJ/////wH///+9////BI////8AkP///wAB////Ef///9KJ/////wH////X////L4X///8AA////wb///9T////sf////iN/////wP////3////r////1L///8Fhf///wAB////Mf///9iJ/////wH////P////DpD///8Akf///wAB////G////92J/////wL////7////j////w+G////AA////8G////P////3f///+p////xf///97////u////+/////r////u////3P///8T///+m////df///zz///8Fhv///wAC////EP///5X////7if////8B////2////xSR////AJL///8AAf///x/////civ////8C////6v///3f///8Nmf///wAC////Dv///3j////riv////8B////2v///x6S////AJP///8AAf///xj////Ui/////8C////8P///4f///8ilf///wAC////J////4r////xi/////8B////0v///xeT////AJT///8AAf///xL///+7jP////8D/////v///8f///9w////Ko////8AAv///yv///9x////yI3/////Af///7r///8RlP///wCV////AAH///8D////ko//////D////+f///+n////dv///0z///8t////Gf///xD///8B////Av///xD///8a////Lv///07///94////qP///+iP/////wH///+Q////ApX///8Al////wAB////Tf///+qr/////wH////q////Spf///8AmP///wAB////Gv///7Op/////wH///+t////GZj///8Amv///wAB////Sv///+Cl/////wH////b////Rpr///8Am////wAC////CP///3H////pof////8C////6P///3D///8Fm////wCd////AAL///8J////aP///9qd/////wL////Y////Zf///wed////AJ////8AA////wH///9C////o/////SX/////wL////y////oP///z+g////AKL///8AA////wf///9P////n////9uR/////wP////X////m////0z///8Fov///wCm////ABH///8W////S////3f///+l////vf///9b////n////7v////f////2////7v///+b////V////vP///6P///90////SP///xSm////AN////8A3////wDf////AN////8A3////wDf////AN////8A3////wA=',
+}
+
+
+# ---------- встроенные иконки интерфейса (base64 PNG из SVG пользователя) ----------
+_ICONS = {}          # ключ -> исходный белый RGBA-спрайт 96x96
+_ICON_CACHE = {}     # (ключ, цвет, размер) -> готовый спрайт
+
+
+def _icon_raw(key):
+    """Иконка из встроенного base64 (ленивая загрузка после инициализации дисплея)."""
+    s = _ICONS.get(key)
+    if s is None:
+        s = pygame.image.load(
+            io.BytesIO(base64.b64decode(ICONS_B64[key]))).convert_alpha()
+        _ICONS[key] = s
+    return s
+
+
+def uicon(key, color=None, size=32):
+    """Иконка интерфейса нужного размера; color — оттенок (белая иконка перекрашивается)."""
+    ck = (key, tuple(color) if color else None, size)
+    s = _ICON_CACHE.get(ck)
+    if s is None:
+        base = _icon_raw(key)
+        if color is not None:
+            col = tuple(int(c) for c in color)
+            base = base.copy()
+            for y in range(base.get_height()):
+                for x in range(base.get_width()):
+                    a = base.get_at((x, y)).a
+                    if a:
+                        base.set_at((x, y), (*col, a))
+        if size != base.get_width():
+            base = pygame.transform.smoothscale(base, (size, size))
+        s = base
+        _ICON_CACHE[ck] = s
+    return s
+
+
+def draw_uicon(surf, key, cx, cy, size=32, color=None):
+    """Рисует иконку интерфейса с центром в (cx, cy)."""
+    s = uicon(key, color, size)
+    surf.blit(s, s.get_rect(center=(cx, cy)))
+
+
+# ---------- игра ----------
+def main():
+    pygame.init()
+    pygame.display.set_caption("NEON LABIRINT")
+    fs_on = [True]           # полный экран по умолчанию (F11 — переключить)
+    sound_on = [True]
+    menu_sel = 0
+    shop_sel = 0             # выбранная строка в меню прокачек
+    buy_fx = [0.0, -1]       # вспышка покупки: (время, номер строки)
+    menu_rects = []          # области пунктов меню для кликов мыши
+    shop_rects = []          # области строк прокачек для кликов мыши
+
+    def apply_mode():
+        try:
+            if fs_on[0]:
+                return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        except pygame.error:
+            pass
+        return pygame.display.set_mode((W, H))
+
+    screen = apply_mode()
+    view = pygame.Surface((W, H))   # логическое разрешение, масштабируется на экран
+    clock = pygame.time.Clock()
+
+    # постобработка: скан-линии (CRT) и виньетка — считаются один раз при запуске
+    scan_surf = pygame.Surface((W, H), pygame.SRCALPHA)
+    for yy in range(1, H, 3):
+        pygame.draw.line(scan_surf, (0, 0, 0, 26), (0, yy), (W, yy))
+    vs = pygame.Surface((96, 60), pygame.SRCALPHA)     # мелкая сетка -> плавный градиент
+    for yy in range(60):
+        for xx in range(96):
+            dd = math.hypot(xx - 47.5, yy - 29.5) / math.hypot(48, 30)
+            aa = int(175 * max(0.0, (dd - 0.42) / 0.58) ** 1.7)
+            if aa:
+                vs.set_at((xx, yy), (0, 0, 0, aa))
+    vig_surf = pygame.transform.smoothscale(vs, (W, H))
+
+    snd = _init_sounds()
+    font_big = pygame.font.SysFont("arialblack,arial", 54, bold=True)
+    font_mid = pygame.font.SysFont("arial", 27, bold=True)
+    font_sml = pygame.font.SysFont("arial", 18)
+    font_title = pygame.font.SysFont("arialblack,arial", 62, bold=True)
+    font_num = pygame.font.SysFont("arial", 34, bold=True)
+
+    data = load_save()
+    stars = None  # не нужны, фон — градиент
+    ceil_surf, floor_surf = make_bg()
+    wall_texs = make_wall_textures()          # процедурные текстуры стен
+    floor_fog, ceil_fog = make_fog()          # туман пола/потолка у горизонта
+    fog_col = pygame.Surface((1, SH))         # переиспользуемый столбец тумана стен
+    fog_col.fill((8, 9, 18))
+
+    # menu / shop / play / over (тестовые хуки могут сразу открыть меню/магазин)
+    if _TEST:
+        state = "play"
+    elif _UI_SHOP:
+        state = "shop"
+    else:
+        state = "menu"
+    paused = False
+    frame = 0
+
+    def new_game():
+        st = player_stats(data)
+        g = {
+            "level": 1,
+            "px": 1.5, "py": 1.5, "ang": 0.0,
+            "hp": float(st["max_hp"]), "max_hp": st["max_hp"],
+            "ammo": st["ammo"],
+            "dmg": st["dmg"], "cool": st["cool"], "spd": st["spd"],
+            "credits": data["credits"],   # кредиты за забег (копятся до конца забега)
+            "score": 0, "kills": 0,
+            "shoot_cool": 0.0, "flash_t": 0.0,
+            "hurt_t": 0.0, "shake": 0.0,
+            "walk_t": 0.0, "sway": 0.0,     # покачивание оружия при ходьбе
+            "inv": 0.0,
+            "banner": "СОБЕРИ ЭНЕРГОЯЧЕЙКИ", "banner_t": 2.5,
+            "particles": [],
+            "visited": set(),
+        }
+        g.update(gen_level(1))
+        return g
+
+    g = new_game()
+
+    # демо-камера для фона меню: отдельный экземпляр игры, камера которого
+    # медленно вращается по лабиринту. Враги убраны — фон спокойный.
+    demo_g = new_game()
+    demo_g["enemies"] = []
+    demo_g["bullets"] = []
+
+    def menu_activate(idx):
+        nonlocal state, paused, g, screen, running, shop_sel
+        if idx == 0:                       # начать игру
+            state, paused = "play", False
+            g = new_game()
+        elif idx == 1:                     # прокачка
+            state, paused = "shop", False
+            shop_sel = 0
+        elif idx == 2:                     # полный экран
+            fs_on[0] = not fs_on[0]
+            screen = apply_mode()
+        elif idx == 3:                     # звук
+            sound_on[0] = not sound_on[0]
+            v = 1.0 if sound_on[0] else 0.0
+            for s in snd.values():
+                if hasattr(s, "set_volume"):
+                    s.set_volume(v)
+        elif idx == 4:                     # выход
+            running = False
+
+    def commit_credits():
+        """Перенести заработанные за забег кредиты в общий баланс."""
+        if g is not None and "credits" in g:
+            data["credits"] = max(data.get("credits", 0), g["credits"])
+
+    def buy_upgrade(i):
+        """Купить уровень прокачки i. True — если покупка состоялась."""
+        key = UPGRADES[i][0]
+        lvl = data["upgrades"].get(key, 0)
+        if lvl >= MAX_UPGRADE:
+            return False
+        cost = upgrade_cost(lvl)
+        if data["credits"] < cost:
+            return False
+        data["credits"] -= cost
+        data["upgrades"][key] = lvl + 1
+        if not _SHOP_TEST:      # в автотесте не пишем файл сохранений
+            save_save(data)
+        snd["pickup"].play()
+        buy_fx[0], buy_fx[1] = 0.35, i     # вспышка-эффект на карточке
+        return True
+
+    def next_level():
+        g["level"] += 1
+        g["score"] += 500
+        g["hp"] = min(float(g["max_hp"]), g["hp"] + 30)
+        g["ammo"] += 10
+        g["px"], g["py"], g["ang"] = 1.5, 1.5, 0.0
+        g["banner"] = f"УРОВЕНЬ {g['level']}"
+        g["banner_t"] = 2.5
+        g["visited"] = set()
+        lvl = gen_level(g["level"])
+        for k in ("grid", "gw", "gh", "portal", "cells", "cells_need", "cells_got",
+                  "enemies"):
+            g[k] = lvl[k]
+        snd["portal"].play()
+        if g["score"] > data["hiscore"]:
+            data["hiscore"] = g["score"]
+            save_save(data)
+
+    def hurtPlayer(dmg):
+        if g["inv"] > 0 or state != "play":
+            return
+        g["hp"] -= dmg
+        g["inv"] = 0.7
+        g["hurt_t"] = 0.4
+        g["shake"] = 8
+        snd["hurt"].play()
+        if g["hp"] <= 0:
+            g["hp"] = 0
+            end_game()
+
+    def end_game():
+        nonlocal state
+        state = "over"
+        if g["score"] > data["hiscore"]:
+            data["hiscore"] = g["score"]
+        commit_credits()
+        save_save(data)
+
+    def shoot():
+        if g["shoot_cool"] > 0 or g["ammo"] <= 0:
+            return
+        g["shoot_cool"] = g["cool"]     # задержка от скорострельности
+        g["ammo"] -= 1
+        g["flash_t"] = 0.06
+        snd["shoot"].play()
+        dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
+        wall_d = cast_dist(g["grid"], g["px"], g["py"], dx, dy)
+        best, best_t = None, wall_d
+        for en in g["enemies"]:
+            rx, ry = en["x"] - g["px"], en["y"] - g["py"]
+            t = rx * dx + ry * dy               # проекция на луч
+            if t <= 0.1 or t >= best_t:
+                continue
+            perp = math.hypot(rx - t * dx, ry - t * dy)
+            if perp < ENEMY_STATS[en["kind"]]["r"] + 0.12:
+                best, best_t = en, t
+        if best:
+            best["hp"] -= g["dmg"]      # урон от прокачки
+            snd["hit"].play()
+            spawn_sparks(best["x"], best["y"], WHITE)
+            if best["hp"] <= 0:
+                st = ENEMY_STATS[best["kind"]]
+                g["enemies"].remove(best)
+                g["kills"] += 1
+                g["score"] += st["points"]
+                g["credits"] += st["points"] // 10   # кредиты за убийство
+                snd["kill"].play()
+                spawn_sparks(best["x"], best["y"], MAGENTA, 20)
+                r = random.random()
+                if r < 0.35:
+                    g["cells"].append({"x": best["x"], "y": best["y"],
+                                       "kind": "ammo", "bob": 0.0})
+                elif r < 0.47:
+                    g["cells"].append({"x": best["x"], "y": best["y"],
+                                       "kind": "health", "bob": 0.0})
+
+    def spawn_sparks(x, y, color, n=8):
+        # экранная позиция цели → искры в 2D поверх сцены
+        dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
+        px_, py_ = -dy * FOV_PLANE, dx * FOV_PLANE
+        rx, ry = x - g["px"], y - g["py"]
+        inv = 1.0 / (px_ * dy - dx * py_)
+        tx = inv * (dy * rx - dx * ry)
+        ty = inv * (-py_ * rx + px_ * ry)
+        if ty <= 0.1:
+            return
+        sx = int((SW / 2) * (1 + tx / ty))
+        sy = SH // 2
+        for _ in range(n):
+            a = random.uniform(0, 2 * math.pi)
+            v = random.uniform(10, 50)
+            g["particles"].append({"x": sx, "y": sy, "vx": math.cos(a) * v,
+                                   "vy": math.sin(a) * v,
+                                   "life": random.uniform(0.15, 0.4), "c": color})
+
+    if _SHOP_TEST:
+        # автотест прокачек: купить по одной каждой, проверить кредиты,
+        # характеристики и отказы (не хватает кредитов / максимальный уровень)
+        ok = True
+        data["credits"] = 1000
+        for k in list(data["upgrades"]):     # тест не должен зависеть от
+            data["upgrades"][k] = 0          # текущего состояния сейва
+        for i in range(len(UPGRADES)):
+            if not buy_upgrade(i):
+                ok = False
+        ok = ok and all(data["upgrades"].get(k, 0) == 1
+                        for k, _, _ in UPGRADES)
+        ok = ok and data["credits"] == 1000 - len(UPGRADES) * upgrade_cost(0)
+        st = player_stats(data)
+        ok = ok and st["max_hp"] == 120 and st["dmg"] == 2 and st["ammo"] == 30
+        data["credits"] = 50
+        ok = ok and not buy_upgrade(0)          # не хватает кредитов
+        data["upgrades"]["damage"] = MAX_UPGRADE
+        ok = ok and not buy_upgrade(1)          # уровень уже максимальный
+        print(f"SHOP_CHECK: {'OK' if ok else 'FAIL'}")
+        pygame.quit()
+        return
+
+    running = True
+    t_sum = 0.0
+    t_cnt = 0
+    while running:
+        dt = clock.tick(FPS) / 1000.0
+        dt = min(dt, 0.05)
+        frame += 1
+        t = frame / FPS
+        buy_fx[0] = max(0.0, buy_fx[0] - dt)   # затухание вспышки покупки
+
+        # в бою курсор скрыт — двигается только камера
+        if state == "play" and not paused:
+            pygame.mouse.set_visible(False)
+        else:
+            pygame.mouse.set_visible(True)
+        mrx, _mry = pygame.mouse.get_rel()
+
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                commit_credits()          # не потерять заработанные кредиты
+                save_save(data)
+                running = False
+            elif e.type == pygame.KEYDOWN:
+                if e.key in (pygame.K_F11, pygame.K_f):
+                    fs_on[0] = not fs_on[0]
+                    screen = apply_mode()
+                if e.key == pygame.K_ESCAPE:
+                    if state == "play":
+                        paused = not paused
+                    elif state in ("over", "shop"):
+                        state = "menu"
+                if e.key == pygame.K_p and state == "play":
+                    paused = not paused
+                if e.key == pygame.K_m and state == "play" and paused:
+                    commit_credits()      # занести кредиты забега в баланс
+                    state, paused = "menu", False
+                if e.key == pygame.K_m and state == "shop":
+                    state = "menu"
+                if state == "menu":
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        menu_sel = (menu_sel - 1) % 5
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        menu_sel = (menu_sel + 1) % 5
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        menu_activate(menu_sel)
+                elif state == "shop":
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        shop_sel = (shop_sel - 1) % len(UPGRADES)
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        shop_sel = (shop_sel + 1) % len(UPGRADES)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        buy_upgrade(shop_sel)
+                if e.key == pygame.K_r and state in ("play", "over"):
+                    state, paused = "play", False
+                    g = new_game()
+            elif e.type == pygame.MOUSEMOTION and state in ("menu", "shop"):
+                # наведение мыши — пункт меню / строка магазина подсвечивается
+                sw3, sh3 = screen.get_size()
+                k3 = min(sw3 / W, sh3 / H)
+                vx3 = (e.pos[0] - (sw3 - W * k3) / 2) / k3
+                vy3 = (e.pos[1] - (sh3 - H * k3) / 2) / k3
+                rects3 = menu_rects if state == "menu" else shop_rects
+                for i, r in enumerate(rects3):
+                    if r.collidepoint(vx3, vy3):
+                        if state == "menu":
+                            menu_sel = i
+                        else:
+                            shop_sel = i
+                        break
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                if state in ("menu", "shop"):
+                    # переводим координаты клика в логические (с учётом полей)
+                    sw2, sh2 = screen.get_size()
+                    k2 = min(sw2 / W, sh2 / H)
+                    vx = (e.pos[0] - (sw2 - W * k2) / 2) / k2
+                    vy = (e.pos[1] - (sh2 - H * k2) / 2) / k2
+                    rects = menu_rects if state == "menu" else shop_rects
+                    for i, r in enumerate(rects):
+                        if r.collidepoint(vx, vy):
+                            if state == "menu":
+                                menu_sel = i
+                                menu_activate(i)
+                            else:
+                                shop_sel = i
+                                buy_upgrade(i)
+                            break
+                elif state == "play" and not paused:
+                    shoot()
+
+        keys = pygame.key.get_pressed()
+
+        if state == "play" and not paused:
+            # ----- автотест -----
+            if _TEST:
+                g["ang"] += math.sin(frame * 0.015) * 0.03
+                if frame % 16 == 0:
+                    shoot()
+                # имитация ходьбы (как будто зажата W) — тест того же кода,
+                # что и при реальных нажатиях
+                dx2, dy2 = math.cos(g["ang"]), math.sin(g["ang"])
+                nx3, ny3 = g["px"] + dx2 * 2.7 * dt, g["py"] + dy2 * 2.7 * dt
+                if walkable(g["grid"], nx3, g["py"]):
+                    g["px"] = nx3
+                if walkable(g["grid"], g["px"], ny3):
+                    g["py"] = ny3
+                g["walk_t"] += dt                     # имитация ходьбы идёт всегда
+                g["sway"] = min(1.0, g["sway"] + dt * 4)
+                if frame == 40:  # враг по курсу — проверим видимость и убийство
+                    # ищем свободную точку ВРУГУГ раз: игрок мог завернуть
+                    # к стене, и тогда по текущему курсу врага не поставить
+                    placed = False
+                    for rr in (1.6, 2.2, 1.2, 2.8):
+                        for aa in range(8):
+                            a2 = g["ang"] + aa * math.pi / 4
+                            fx = g["px"] + math.cos(a2) * rr
+                            fy = g["py"] + math.sin(a2) * rr
+                            if walkable(g["grid"], fx, fy):
+                                g["test_enemy"] = {
+                                    "kind": "crawler", "x": fx, "y": fy,
+                                    "hp": 2, "max_hp": 2, "alert": True,
+                                    "wt": 0, "wdx": 0, "wdy": 0,
+                                    "shoot_t": 99, "atk_t": 0}
+                                g["enemies"].append(g["test_enemy"])
+                                placed = True
+                                break
+                        if placed:
+                            break
+                if frame == 60 and g.get("test_enemy") in g["enemies"]:
+                    # встать прямо перед тестовым врагом и смотреть на него —
+                    # тогда он обязан быть в центре экрана (проверка ниже).
+                    # требуется не только свободная клетка, но и прямая
+                    # видимость, иначе враг может стоять за углом
+                    en = g["test_enemy"]
+                    ang_to = math.atan2(en["y"] - g["py"], en["x"] - g["px"])
+                    done = False
+                    for dd in (1.5, 1.2, 1.8, 2.2, 1.0, 2.5):
+                        nx4 = en["x"] - math.cos(ang_to) * dd
+                        ny4 = en["y"] - math.sin(ang_to) * dd
+                        if walkable(g["grid"], nx4, ny4) and \
+                                los(g["grid"], nx4, ny4, en["x"], en["y"]):
+                            g["px"], g["py"], g["ang"] = nx4, ny4, ang_to
+                            done = True
+                            break
+                    if not done:
+                        # запасной вариант: кругом врага с прямой видимостью
+                        for aa in range(16):
+                            a2 = aa * math.pi / 8
+                            nx4 = en["x"] + math.cos(a2) * 1.4
+                            ny4 = en["y"] + math.sin(a2) * 1.4
+                            if walkable(g["grid"], nx4, ny4) and \
+                                    los(g["grid"], nx4, ny4, en["x"], en["y"]):
+                                g["px"], g["py"] = nx4, ny4
+                                g["ang"] = math.atan2(en["y"] - g["py"],
+                                                      en["x"] - g["px"])
+                                break
+                if frame == 500:  # открываем портал и телепортируем к нему
+                    g["cells_got"] = g["cells_need"]
+                    g["px"], g["py"] = g["portal"][0] - 0.35, g["portal"][1]
+            else:
+                # ----- управление -----
+                spd = g["spd"]                 # скорость от прокачки
+                strafe = g["spd"] * 0.8
+                dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
+                mx = my = 0.0
+                if keys[pygame.K_w] or keys[pygame.K_UP]:
+                    mx += dx * spd
+                    my += dy * spd
+                if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+                    mx -= dx * spd
+                    my -= dy * spd
+                if keys[pygame.K_a]:
+                    mx -= -dy * strafe
+                    my -= dx * strafe
+                if keys[pygame.K_d]:
+                    mx += -dy * strafe
+                    my += dx * strafe
+                if keys[pygame.K_LEFT]:
+                    g["ang"] -= 2.6 * dt
+                if keys[pygame.K_RIGHT]:
+                    g["ang"] += 2.6 * dt
+                g["ang"] += mrx * 0.0026          # поворот мышью
+                # движение со скольжением вдоль стен
+                nx, ny = g["px"] + mx * dt, g["py"] + my * dt
+                if walkable(g["grid"], nx, g["py"]):
+                    g["px"] = nx
+                if walkable(g["grid"], g["px"], ny):
+                    g["py"] = ny
+                # фаза покачивания оружия: идёт всегда, амплитуда — только в движении
+                g["walk_t"] += dt
+                moving = 1.0 if (mx or my) else 0.0
+                g["sway"] += (moving - g["sway"]) * min(1.0, dt * 8)
+                # «якорь» курсора на случай реального экрана
+                try:
+                    mxs, mys = pygame.mouse.get_pos()
+                    sw2, sh2 = screen.get_size()
+                    if sw2 > 1 and (mxs < 40 or mxs > sw2 - 40
+                                    or mys < 40 or mys > sh2 - 40):
+                        pygame.mouse.set_pos(sw2 // 2, sh2 // 2)
+                        pygame.mouse.get_rel()      # сбрасываем рывок телепорта
+                except pygame.error:
+                    pass
+
+            g["ang"] %= 2 * math.pi
+            grid = g["grid"]
+            dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
+            plane_x, plane_y = -dy * FOV_PLANE, dx * FOV_PLANE
+
+            # ----- таймеры -----
+            g["shoot_cool"] = max(0.0, g["shoot_cool"] - dt)
+            g["flash_t"] = max(0.0, g["flash_t"] - dt)
+            g["hurt_t"] = max(0.0, g["hurt_t"] - dt)
+            g["inv"] = max(0.0, g["inv"] - dt)
+            g["shake"] = max(0.0, g["shake"] - 26 * dt)
+            g["banner_t"] = max(0.0, g["banner_t"] - dt)
+
+            # ----- враги -----
+            for en in g["enemies"]:
+                st = ENEMY_STATS[en["kind"]]
+                ex, ey = en["x"], en["y"]
+                d = math.hypot(g["px"] - ex, g["py"] - ey)
+                if d < 11 and los(grid, ex, ey, g["px"], g["py"]):
+                    en["alert"] = True
+                if en["alert"]:
+                    tx = (g["px"] - ex) / (d or 1)
+                    ty = (g["py"] - ey) / (d or 1)
+                    if d > 0.55:
+                        nx2, ny2 = ex + tx * st["speed"] * dt, ey + ty * st["speed"] * dt
+                        if walkable(grid, nx2, ey, st["r"]):
+                            en["x"] = nx2
+                        if walkable(grid, en["x"], ny2, st["r"]):
+                            en["y"] = ny2
+                    if en["kind"] == "shooter":
+                        en["shoot_t"] -= dt
+                        if en["shoot_t"] <= 0 and d < 10:
+                            en["shoot_t"] = random.uniform(1.8, 2.6)
+                            sp = 3.6
+                            g.setdefault("bullets", []).append(
+                                {"x": ex, "y": ey, "vx": tx * sp, "vy": ty * sp})
+                            snd["eshoot"].play()
+                    else:
+                        en["atk_t"] -= dt
+                        if d < 0.62 and en["atk_t"] <= 0:
+                            en["atk_t"] = 0.9
+                            hurtPlayer(st["dmg"])
+                else:
+                    en["wt"] -= dt
+                    if en["wt"] <= 0:
+                        en["wt"] = random.uniform(0.8, 2.0)
+                        a = random.uniform(0, 2 * math.pi)
+                        en["wdx"], en["wdy"] = math.cos(a) * 0.5, math.sin(a) * 0.5
+                    nx2 = en["x"] + en["wdx"] * dt
+                    ny2 = en["y"] + en["wdy"] * dt
+                    if walkable(grid, nx2, en["y"], st["r"]):
+                        en["x"] = nx2
+                    else:
+                        en["wdx"] = -en["wdx"]
+                    if walkable(grid, en["x"], ny2, st["r"]):
+                        en["y"] = ny2
+                    else:
+                        en["wdy"] = -en["wdy"]
+
+            # ----- вражеские пули -----
+            for b in g.get("bullets", []):
+                b["x"] += b["vx"] * dt
+                b["y"] += b["vy"] * dt
+                bx, by = int(b["x"]), int(b["y"])
+                if not (0 <= by < len(grid) and 0 <= bx < len(grid[0])) \
+                        or grid[by][bx] == 1:
+                    b["dead"] = True
+                    continue
+                if math.hypot(b["x"] - g["px"], b["y"] - g["py"]) < 0.35:
+                    b["dead"] = True
+                    hurtPlayer(ENEMY_STATS["shooter"]["dmg"])
+            g["bullets"] = [b for b in g.get("bullets", []) if not b.get("dead")]
+
+            # ----- подъём предметов -----
+            portal_open = g["cells_got"] >= g["cells_need"]
+            for it in list(g["cells"]):
+                it["bob"] += dt
+                d = math.hypot(it["x"] - g["px"], it["y"] - g["py"])
+                if d < 0.55:
+                    g["cells"].remove(it)
+                    if it["kind"] == "cell":
+                        g["cells_got"] += 1
+                        g["score"] += 250
+                        g["credits"] += 25          # кредиты за ячейку
+                        snd["pickup"].play()
+                        if g["cells_got"] >= g["cells_need"]:
+                            g["banner"], g["banner_t"] = "ПОРТАЛ ОТКРЫТ!", 2.5
+                            snd["portal"].play()
+                        else:
+                            g["banner"] = f"ЯЧЕЙКА {g['cells_got']}/{g['cells_need']}"
+                            g["banner_t"] = 1.5
+                    elif it["kind"] == "health":
+                        g["hp"] = min(float(g["max_hp"]), g["hp"] + 20)
+                        snd["pickup"].play()
+                    elif it["kind"] == "ammo":
+                        g["ammo"] += 6
+                        snd["pickup"].play()
+
+            # ----- портал -----
+            if portal_open and \
+                    math.hypot(g["portal"][0] - g["px"], g["portal"][1] - g["py"]) < 0.6:
+                next_level()
+
+            # ----- частицы -----
+            for pa in g["particles"]:
+                pa["x"] += pa["vx"] * dt
+                pa["y"] += pa["vy"] * dt
+                pa["life"] -= dt
+            g["particles"] = [p for p in g["particles"] if p["life"] > 0]
+
+            # ----- посещённые клетки для миникарты -----
+            pcx, pcy = int(g["px"]), int(g["py"])
+            for yy in range(pcy - 4, pcy + 5):
+                for xx in range(pcx - 4, pcx + 5):
+                    if 0 <= yy < g["gh"] and 0 <= xx < g["gw"]:
+                        g["visited"].add((xx, yy))
+
+        # ================= отрисовка 3D-сцены =================
+        if state in ("menu", "shop"):
+            # фон меню — демо-камера медленно вращается по лабиринту
+            demo_g["ang"] = (demo_g["ang"] + 0.22 * dt) % (2 * math.pi)
+            for it in demo_g["cells"]:
+                it["bob"] += dt
+        rg = demo_g if state in ("menu", "shop") else g
+
+        world = pygame.Surface((SW, SH))
+        world.blit(ceil_surf, (0, 0))
+        world.blit(floor_surf, (0, SH // 2))
+
+        grid = rg["grid"]
+        gh, gw = rg["gh"], rg["gw"]
+        dx, dy = math.cos(rg["ang"]), math.sin(rg["ang"])
+        plane_x, plane_y = -dy * FOV_PLANE, dx * FOV_PLANE
+        px, py = rg["px"], rg["py"]
+        zbuf = [FOG + 1.0] * SW
+
+        # ----- пол и потолок: перспективная сетка мировых координат + туман -----
+        draw_grid_floor(world, px, py, dx, dy, plane_x, plane_y)
+        world.blit(floor_fog, (0, SH // 2))
+        world.blit(ceil_fog, (0, 0))
+
+        for x in range(SW):
+            cam = 2.0 * x / SW - 1.0
+            rdx, rdy = dx + plane_x * cam, dy + plane_y * cam
+            mx, my = int(px), int(py)
+            ddx = abs(1.0 / rdx) if rdx != 0 else 1e30
+            ddy = abs(1.0 / rdy) if rdy != 0 else 1e30
+            if rdx < 0:
+                step_x, sdx = -1, (px - mx) * ddx
+            else:
+                step_x, sdx = 1, (mx + 1 - px) * ddx
+            if rdy < 0:
+                step_y, sdy = -1, (py - my) * ddy
+            else:
+                step_y, sdy = 1, (my + 1 - py) * ddy
+            side = 0
+            hit = False
+            for _ in range(80):
+                if sdx < sdy:
+                    sdx += ddx
+                    mx += step_x
+                    side = 0
+                else:
+                    sdy += ddy
+                    my += step_y
+                    side = 1
+                if not (0 <= my < gh and 0 <= mx < gw) or grid[my][mx] == 1:
+                    hit = True
+                    break
+            if not hit:
+                zbuf[x] = FOG + 1.0
+                continue
+            perp = max(0.05, (sdx - ddx) if side == 0 else (sdy - ddy))
+            zbuf[x] = perp
+
+            lh = int(SH / perp)
+            y0 = SH // 2 - lh // 2
+            if side == 0:
+                wallx = py + perp * rdy
+            else:
+                wallx = px + perp * rdx
+            wallx -= math.floor(wallx)
+            # стабильная процедурная текстура вместо плоского «шахматного»
+            # цвета: столбец берётся из текстуры по координате попадания и не
+            # зависит от кадра — стены больше не плывут при движении.
+            # Динамическая подсветка рёбер убрана (она и давала мерцание),
+            # кромки теперь запечены в саму текстуру.
+            tex = wall_texs[(mx + my) % 2]
+            tx = int(wallx * 64) % 64
+            col_slice = pygame.transform.scale(
+                tex.subsurface((tx, 0, 1, 64)), (1, lh))
+            world.blit(col_slice, (x, y0))
+            # туман дальности затемняет столбец
+            bright = max(0.10, 1.0 - perp / FOG)
+            if side == 1:
+                bright *= 0.78
+            if bright < 0.98 and y0 >= 0 and y0 + lh <= SH:
+                fog_col.set_alpha(int(255 * (1.0 - bright)))
+                world.blit(fog_col, (x, y0), (0, 0, 1, lh))
+
+        # ----- спрайты (биллборды) -----
+        sprites = []
+        for en in rg["enemies"]:
+            sprites.append((en["x"], en["y"], en["kind"], 1.0, 0.0))
+        for it in rg["cells"]:
+            sprites.append((it["x"], it["y"], it["kind"], 0.7,
+                            math.sin(it["bob"] * 3) * 3))
+        for b in rg.get("bullets", []):
+            sprites.append((b["x"], b["y"], "bullet", 0.35, 0.0))
+        pcol = GREEN if rg["cells_got"] >= rg["cells_need"] else (120, 60, 60)
+        sprites.append((rg["portal"][0], rg["portal"][1], "portal",
+                        1.3 + 0.12 * math.sin(t * 4), 0.0))
+
+        inv_det = 1.0 / (plane_x * dy - dx * plane_y)
+        for sx_, sy_, kind, size, bob in sorted(
+                sprites, key=lambda s: -((s[0] - px) ** 2 + (s[1] - py) ** 2)):
+            rx, ry = sx_ - px, sy_ - py
+            tx = inv_det * (dy * rx - dx * ry)
+            ty = inv_det * (-plane_y * rx + plane_x * ry)
+            if ty <= 0.2:
+                continue
+            scr_x = int((SW / 2) * (1 + tx / ty))
+            hgt = min(int(SH / ty * size), SH * 2)
+            wdt = hgt
+            if wdt < 2 or hgt < 2:
+                continue
+            y_top = SH // 2 - hgt // 2 + int(bob)
+            x0 = scr_x - wdt // 2
+            bucket = min(5, int(ty / 2.2))
+            src = shaded_sprite(kind, bucket)
+            scaled = pygame.transform.scale(src, (wdt, hgt))
+            # ФИКС бага с невидимыми врагами: раньше координата столбца
+            # считалась от исходной текстуры (48 px) и на далёких врагах
+            # выходила за край уже отмасштабированной картинки — pygame
+            # такой blit не рисовал, и спрайт пропадал. Теперь столбец
+            # берётся напрямую из scaled (он уже ровно шириной wdt).
+            for col in range(max(0, x0), min(SW, x0 + wdt)):
+                if zbuf[col] > ty:
+                    world.blit(scaled, (col, y_top), (col - x0, 0, 1, hgt))
+
+        if _TEST and frame == 60:
+            # автотест видимости врагов: тестовый crawler стоит прямо перед
+            # игроком, поэтому его розовые пиксели обязаны быть на экране.
+            # (раньше баг с blit обрезал спрайт и враг был не виден)
+            vis = False
+            for yy in range(0, SH, 2):
+                for xx in range(0, SW, 2):
+                    c = world.get_at((xx, yy))
+                    if c[0] > 140 and c[2] > 110:   # розово-белые пиксели врага
+                        vis = True
+                        break
+                if vis:
+                    break
+            print(f"SPRITE_CHECK: {'OK' if vis else 'FAIL'}")
+
+        # ----- частицы -----
+        for pa in rg["particles"]:
+            k = max(0.0, pa["life"] * 3)
+            pygame.draw.circle(world, pa["c"], (int(pa["x"]), int(pa["y"])),
+                               max(1, int(2 * k)))
+        # (вспышка выстрела больше не рисуется здесь — её рисует оружие
+        #  поверх готового кадра, см. draw_gun)
+
+        # ----- апскейл + тряска -----
+        big = pygame.transform.scale(world, (W, H))
+        shx = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
+        shy = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
+        view.fill(BG)
+        view.blit(big, (shx, shy))
+
+        # ----- красная вспышка урона -----
+        if g["hurt_t"] > 0:
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((255, 20, 20, int(140 * g["hurt_t"] / 0.4)))
+            view.blit(ov, (0, 0))
+
+        # ----- виньетка (затемняет края кадра; под HUD, чтобы текст не темнел) -----
+        view.blit(vig_surf, (0, 0))
+
+        if state == "play":
+            # ----- оружие и прицел поверх мира -----
+            draw_gun(view, g, t)
+            draw_cross(view, g)
+            if g["flash_t"] > 0:
+                # выстрел слегка подсвечивает всю сцену
+                fl = pygame.Surface((W, H), pygame.SRCALPHA)
+                fl.fill((255, 235, 170, int(26 * g["flash_t"] / 0.06)))
+                view.blit(fl, (0, 0))
+
+        # ================= HUD =================
+        if state == "play":
+            # панели интерфейса (рисуем на оверлее, одним блитом на экран)
+            ui = pygame.Surface((W, H), pygame.SRCALPHA)
+            draw_panel(ui, 12, 12, 268, 96)                    # слева: уровень/ячейки
+            draw_panel(ui, 12, H - 74, 292, 62, border=(90, 220, 140))   # здоровье
+            draw_panel(ui, W - 244, H - 74, 232, 62, border=(230, 190, 80))  # патроны
+            view.blit(ui, (0, 0))
+
+            # миникарта (справа вверху) — в неоновой рамке
+            msize = 156
+            mpanel = pygame.Surface((msize, msize), pygame.SRCALPHA)
+            mpanel.fill((6, 8, 18, 200))
+            cell_px = 6
+            rad = msize // cell_px // 2
+            pcx, pcy = int(g["px"]), int(g["py"])
+            for oy in range(-rad, rad + 1):
+                for ox in range(-rad, rad + 1):
+                    gx, gy = pcx + ox, pcy + oy
+                    if not (0 <= gy < gh and 0 <= gx < gw):
+                        continue
+                    if (gx, gy) not in g["visited"]:
+                        continue
+                    c = (62, 78, 108) if g["grid"][gy][gx] == 1 else (14, 18, 32)
+                    pygame.draw.rect(mpanel, c,
+                                     ((ox + rad) * cell_px, (oy + rad) * cell_px,
+                                      cell_px, cell_px))
+            for en in g["enemies"]:
+                if math.hypot(en["x"] - g["px"], en["y"] - g["py"]) < 9:
+                    exm = int((en["x"] - g["px"] + rad) * cell_px)
+                    eym = int((en["y"] - g["py"] + rad) * cell_px)
+                    pygame.draw.circle(mpanel, (255, 90, 90, 90), (exm, eym), 4)
+                    pygame.draw.circle(mpanel, RED, (exm, eym), 2)
+            for it in g["cells"]:
+                if it["kind"] == "cell":
+                    pygame.draw.circle(mpanel, CYAN,
+                                       (int((it["x"] - g["px"] + rad) * cell_px),
+                                        int((it["y"] - g["py"] + rad) * cell_px)), 2)
+            pd = math.hypot(g["portal"][0] - g["px"], g["portal"][1] - g["py"])
+            if pd < 14:
+                pygame.draw.rect(mpanel, GREEN if g["cells_got"] >= g["cells_need"]
+                                 else (110, 60, 60),
+                                 (int((g["portal"][0] - g["px"] + rad) * cell_px) - 2,
+                                  int((g["portal"][1] - g["py"] + rad) * cell_px) - 2, 5, 5))
+            # игрок — треугольник по направлению
+            cxm = cy = msize // 2
+            ax = math.cos(g["ang"])
+            ay = math.sin(g["ang"])
+            pygame.draw.polygon(mpanel, CYAN,
+                                [(cxm + ax * 5, cy + ay * 5),
+                                 (cxm - ay * 3 - ax * 3, cy + ax * 3 - ay * 3),
+                                 (cxm + ay * 3 - ax * 3, cy - ax * 3 - ay * 3)])
+            mx0, my0 = W - msize - 14, 12
+            pygame.draw.rect(mpanel, (60, 160, 190, 80),
+                             pygame.Rect(mx0 - 4, my0 - 4, msize + 8, msize + 8),
+                             3, border_radius=9)
+            pygame.draw.rect(mpanel, (80, 230, 255, 220),
+                             pygame.Rect(mx0, my0, msize, msize), 2,
+                             border_radius=6)
+            view.blit(mpanel, (mx0, my0))
+
+            # левая панель: уровень и прогресс ячеек
+            portal_open = g["cells_got"] >= g["cells_need"]
+            view.blit(font_mid.render(f"УРОВЕНЬ {g['level']}", True, WHITE), (26, 20))
+            if portal_open:
+                c = GREEN if int(t * 3) % 2 == 0 else WHITE
+                view.blit(font_sml.render("ВСЕ ЯЧЕЙКИ СОБРАНЫ", True, c), (26, 50))
+            else:
+                view.blit(font_sml.render(
+                    f"ЯЧЕЙКИ: {g['cells_got']} / {g['cells_need']}", True, CYAN),
+                    (26, 50))
+            need = max(1, g["cells_need"])
+            seg = max(6, (240 - (need - 1) * 3) // need)
+            for i in range(need):
+                pygame.draw.rect(view,
+                                 (GREEN if portal_open else CYAN)
+                                 if i < g["cells_got"] else (28, 32, 52),
+                                 (26 + i * (seg + 3), 76, seg, 10), border_radius=3)
+            view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (26, 118))
+            draw_coin(view, 33, 142, 6)
+            view.blit(font_sml.render(f"Кредиты: {g['credits']}", True, YELLOW),
+                      (44, 134))
+
+            # баннер «портал открыт» (сверху по центру)
+            if portal_open:
+                c = GREEN if int(t * 3) % 2 == 0 else WHITE
+                txt = font_mid.render("ПОРТАЛ ОТКРЫТ — НАЙДИ ЕГО", True, c)
+                view.blit(txt, txt.get_rect(center=(W // 2, 30)))
+
+            # здоровье (слева внизу) — сегментная шкала
+            hp_f = max(0.0, g["hp"] / g["max_hp"])
+            hc = GREEN if hp_f > 0.5 else (YELLOW if hp_f > 0.25 else RED)
+            view.blit(font_sml.render(f"HP  {int(g['hp'])} / {g['max_hp']}", True,
+                                      WHITE), (26, H - 68))
+            for i in range(10):
+                pygame.draw.rect(view, hc if hp_f * 10 > i else (30, 34, 50),
+                                 (26 + i * 27, H - 40, 24, 14), border_radius=3)
+            if g["hurt_t"] > 0:      # белая вспышка рамки при уроне
+                pygame.draw.rect(view, WHITE, (22, H - 44, 280, 22), 2,
+                                 border_radius=5)
+
+            # патроны (справа внизу) — крупная цифра + гильза
+            ac = YELLOW if g["ammo"] > 5 else RED
+            if g["ammo"] <= 0 and int(t * 4) % 2 == 0:
+                ac = (255, 170, 170)
+            view.blit(font_sml.render("ПАТРОНЫ", True, DIM), (W - 196, H - 68))
+            draw_icon(view, "ammo", W - 216, H - 36)
+            num = font_num.render(str(g["ammo"]), True, ac)
+            view.blit(num, num.get_rect(midleft=(W - 196, H - 36)))
+
+            # версия игры (под миникартой)
+            ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
+            view.blit(ver, ver.get_rect(topright=(W - 14, my0 + msize + 8)))
+            # баннер уровня — с неоновым свечением
+            if g["banner_t"] > 0:
+                bt = neon_text(font_big, g["banner"], YELLOW, ORANGE)
+                bt.set_alpha(min(255, int(g["banner_t"] * 160)))
+                view.blit(bt, bt.get_rect(center=(W // 2, H // 2 - 90)))
+
+        # ================= оверлеи =================
+        if state == "menu":
+            # затемнение фона — лабиринт демо-камеры просвечивает из-под меню
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 150))
+            view.blit(ov, (0, 0))
+
+            title = neon_text(font_title, "NEON LABIRINT", CYAN, MAGENTA)
+            view.blit(title, title.get_rect(center=(W // 2, 86)))
+            sub = font_mid.render("3D-ШУТЕР В НЕОНОВОМ ЛАБИРИНТЕ", True, MAGENTA)
+            view.blit(sub, sub.get_rect(center=(W // 2, 136)))
+
+            labels = ["НАЧАТЬ ИГРУ",
+                      "ПРОКАЧКА",
+                      f"ПОЛНЫЙ ЭКРАН: {'ВКЛ' if fs_on[0] else 'ВЫКЛ'}",
+                      f"ЗВУК: {'ВКЛ' if sound_on[0] else 'ВЫКЛ'}",
+                      "ВЫХОД"]
+            ui = pygame.Surface((W, H), pygame.SRCALPHA)
+            menu_rects = []
+            pw, ph = 420, 48
+            for i, ln in enumerate(labels):
+                x = (W - pw) // 2
+                y = 186 + i * 58
+                sel = (i == menu_sel)
+                if sel:
+                    r = draw_panel(ui, x, y, pw, ph, fill=(10, 18, 38, 230),
+                                   border=(90, 235, 255))
+                    # пульсирующий маркер выбора
+                    mx2, my2 = x + 24, y + ph // 2
+                    pulse = 0.6 + 0.4 * math.sin(t * 6)
+                    mc = tuple(int(c * pulse) for c in MAGENTA)
+                    pygame.draw.polygon(ui, mc,
+                                        [(mx2 - 5, my2 - 7), (mx2 + 7, my2),
+                                         (mx2 - 5, my2 + 7)])
+                    tx = x + pw // 2 + 10
+                else:
+                    r = draw_panel(ui, x, y, pw, ph, fill=(8, 10, 22, 175),
+                                   border=(58, 64, 96))
+                    tx = x + pw // 2
+                txt = font_mid.render(ln, True, WHITE if sel else (150, 156, 185))
+                ui.blit(txt, txt.get_rect(center=(tx, y + ph // 2)))
+                menu_rects.append(r)
+            view.blit(ui, (0, 0))
+
+            # рекорд и кредиты — панели в нижних углах
+            ui2 = pygame.Surface((W, H), pygame.SRCALPHA)
+            draw_panel(ui2, 14, H - 66, 220, 50, border=(120, 120, 170))
+            draw_panel(ui2, W - 254, H - 66, 240, 50, border=(220, 180, 70))
+            view.blit(ui2, (0, 0))
+            view.blit(font_sml.render("РЕКОРД", True, DIM), (30, H - 62))
+            view.blit(font_mid.render(str(data["hiscore"]), True, WHITE),
+                      (30, H - 44))
+            draw_coin(view, W - 232, H - 41, 8)
+            view.blit(font_sml.render("КРЕДИТЫ", True, DIM), (W - 216, H - 62))
+            view.blit(font_mid.render(str(data["credits"]), True, YELLOW),
+                      (W - 216, H - 44))
+
+            hint = font_sml.render(
+                "W/S — ходьба · A/D — вбок · мышь — обзор · пробел — выстрел",
+                True, (95, 100, 130))
+            view.blit(hint, hint.get_rect(center=(W // 2, H - 20)))
+            ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
+            view.blit(ver, ver.get_rect(topright=(W - 14, 12)))
+        elif state == "shop":
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 185))
+            view.blit(ov, (0, 0))
+
+            title = neon_text(font_title, "ПРОКАЧКА", CYAN, PURPLE)
+            view.blit(title, title.get_rect(center=(W // 2, 62)))
+
+            ui = pygame.Surface((W, H), pygame.SRCALPHA)
+            # кредиты — панель справа вверху
+            draw_panel(ui, W - 292, 22, 278, 52, border=(220, 180, 70))
+            draw_coin(ui, W - 268, 48, 9)
+            ui.blit(font_mid.render(f"КРЕДИТЫ: {data['credits']}", True, YELLOW),
+                    (W - 250, 34))
+
+            shop_rects = []
+            cw, chh = 660, 64
+            for i, (key, name, desc) in enumerate(UPGRADES):
+                x = (W - cw) // 2
+                y = 128 + i * 74
+                lvl = data["upgrades"].get(key, 0)
+                sel = (i == shop_sel)
+                maxed = lvl >= MAX_UPGRADE
+                if sel:
+                    r = draw_panel(ui, x, y, cw, chh, fill=(12, 18, 38, 230),
+                                   border=(90, 235, 255))
+                else:
+                    r = draw_panel(ui, x, y, cw, chh, fill=(8, 10, 22, 195),
+                                   border=(52, 58, 88))
+                # иконка прокачки в рамке
+                pygame.draw.rect(ui, (16, 18, 34, 255), (x + 12, y + 10, 44, 44),
+                                 border_radius=8)
+                pygame.draw.rect(ui, (64, 70, 100, 255), (x + 12, y + 10, 44, 44),
+                                 2, border_radius=8)
+                draw_icon(ui, key, x + 34, y + 32)
+                # название и описание
+                ui.blit(font_mid.render(name, True, YELLOW if sel else WHITE),
+                        (x + 72, y + 8))
+                ui.blit(font_sml.render(desc, True, (115, 120, 150)),
+                        (x + 72, y + 38))
+                # уровень прокачки — сегментная шкала
+                for s in range(MAX_UPGRADE):
+                    sx = x + 330 + s * 30
+                    if s < lvl:
+                        pygame.draw.rect(ui, (0, 190, 220, 90),
+                                         (sx - 2, y + 24, 28, 16), border_radius=5)
+                        pygame.draw.rect(ui, CYAN, (sx, y + 26, 24, 12),
+                                         border_radius=4)
+                    else:
+                        pygame.draw.rect(ui, (30, 34, 54, 255),
+                                         (sx, y + 26, 24, 12), border_radius=4)
+                # кнопка цены
+                bx, by2 = x + cw - 138, y + 15
+                if maxed:
+                    bcol, tcol, fill2 = PURPLE, PURPLE, (20, 14, 34, 230)
+                    cost_s = "МАКС"
+                else:
+                    cost = upgrade_cost(lvl)
+                    cost_s = str(cost)
+                    if data["credits"] >= cost:
+                        bcol, tcol, fill2 = GREEN, WHITE, (10, 30, 18, 230)
+                    else:
+                        bcol, tcol, fill2 = (150, 70, 70), (200, 120, 120), (30, 12, 12, 230)
+                pygame.draw.rect(ui, fill2, (bx, by2, 122, 34), border_radius=8)
+                pygame.draw.rect(ui, (*bcol, 235), (bx, by2, 122, 34), 2,
+                                 border_radius=8)
+                ct = font_mid.render(cost_s, True, tcol)
+                ui.blit(ct, ct.get_rect(center=(bx + 61, by2 + 17)))
+                # вспышка при успешной покупке
+                if buy_fx[0] > 0 and buy_fx[1] == i:
+                    pygame.draw.rect(ui,
+                                     (255, 255, 255, int(130 * buy_fx[0] / 0.35)),
+                                     (x, y, cw, chh), border_radius=10)
+                shop_rects.append(r)
+            view.blit(ui, (0, 0))
+
+            hint = font_sml.render(
+                "ENTER / клик — купить  ·  ESC / M — назад в меню", True, DIM)
+            view.blit(hint, hint.get_rect(center=(W // 2, H - 30)))
+            ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
+            view.blit(ver, ver.get_rect(bottomleft=(14, H - 30)))
+        elif state == "play" and paused:
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 175))
+            view.blit(ov, (0, 0))
+            txt = neon_text(font_big, "ПАУЗА", WHITE, CYAN)
+            view.blit(txt, txt.get_rect(center=(W // 2, H // 2 - 60)))
+            ui = pygame.Surface((W, H), pygame.SRCALPHA)
+            draw_panel(ui, W // 2 - 230, H // 2 - 10, 460, 128,
+                       border=(90, 120, 170))
+            view.blit(ui, (0, 0))
+            for li, ln in enumerate(["Esc / P — продолжить",
+                                     "M — в главное меню",
+                                     "R — начать заново"]):
+                t2 = font_mid.render(ln, True, (185, 195, 220))
+                view.blit(t2, t2.get_rect(center=(W // 2, H // 2 + 16 + li * 34)))
+        elif state == "over":
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((16, 4, 8, 205))
+            view.blit(ov, (0, 0))
+            txt = neon_text(font_big, "СИСТЕМА ПОВРЕЖДЕНА", RED, (255, 130, 70))
+            view.blit(txt, txt.get_rect(center=(W // 2, 130)))
+            ui = pygame.Surface((W, H), pygame.SRCALPHA)
+            draw_panel(ui, W // 2 - 270, 200, 540, 210, border=(190, 70, 70))
+            view.blit(ui, (0, 0))
+            t2 = font_mid.render(f"Счёт:  {g['score']}", True, WHITE)
+            view.blit(t2, t2.get_rect(center=(W // 2, 236)))
+            t2 = font_sml.render(f"Убийств: {g['kills']}    Уровень: {g['level']}",
+                                 True, (175, 180, 205))
+            view.blit(t2, t2.get_rect(center=(W // 2, 274)))
+            draw_coin(view, W // 2 - 78, 312, 7)
+            t2 = font_mid.render(f"Кредиты:  {data['credits']}", True, YELLOW)
+            view.blit(t2, t2.get_rect(midleft=(W // 2 - 62, 312)))
+            if g["score"] >= data["hiscore"] and g["score"] > 0:
+                t2 = font_mid.render("НОВЫЙ РЕКОРД!", True,
+                                     YELLOW if int(t * 3) % 2 == 0 else WHITE)
+            else:
+                t2 = font_mid.render(f"Рекорд: {data['hiscore']}", True, DIM)
+            view.blit(t2, t2.get_rect(center=(W // 2, 362)))
+            t2 = font_mid.render("R — заново    Esc — в меню", True, CYAN)
+            view.blit(t2, t2.get_rect(center=(W // 2, 470)))
+
+        # ----- CRT-скан-линии: поверх всего изображения -----
+        view.blit(scan_surf, (0, 0))
+
+        if _SHOT and frame in (30, 90):
+            pygame.image.save(view, f"neon_shot_{frame}.png")
+        if (_UI_SHOT or _UI_SHOP) and frame in (40, 85):
+            pygame.image.save(view, f"neon_ui_{state}_{frame}.png")
+
+        # ----- масштабируем логическую сцену на экран (с чёрными полями) -----
+        sw_, sh_ = screen.get_size()
+        k = min(sw_ / W, sh_ / H)
+        vw, vh = max(1, int(W * k)), max(1, int(H * k))
+        screen.fill((0, 0, 0))
+        screen.blit(pygame.transform.scale(view, (vw, vh)),
+                    ((sw_ - vw) // 2, (sh_ - vh) // 2))
+
+        pygame.display.flip()
+        if _TEST:
+            t_sum += clock.get_rawtime()
+            t_cnt += 1
+
+        # автотест: авто-выход после N кадров
+        if _SMOKE and frame == _SMOKE:
+            if _TEST and t_cnt:
+                print(f"SMOKE: state={state} level={g['level']} score={g['score']} "
+                      f"kills={g['kills']} hp={int(g['hp'])} "
+                      f"avg_frame={t_sum / t_cnt:.1f}ms")
+            pygame.event.post(pygame.event.Event(pygame.QUIT))
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # любая ошибка попадает в crash.log рядом с игрой,
+        # а окно не закрывается молча — так можно понять причину вылета
+        import traceback
+        msg = traceback.format_exc()
+        print(msg)
+        try:
+            with open(os.path.join(data_dir(), "crash.log"), "a",
+                      encoding="utf-8") as f:
+                f.write(msg + "=" * 50 + "\n")
+        except Exception:
+            pass
+        try:
+            input("Игра аварийно завершилась. Нажми Enter для выхода...")
+        except Exception:
+            pass

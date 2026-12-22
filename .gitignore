@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+crash.log
+neon_labyrinth_save.json
+neon_shot_*.png
+neon_ui_*.png
