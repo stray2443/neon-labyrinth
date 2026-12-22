@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NEON LABIRINT — концепт новых иконок</title>
+<title>NEON LABIRINT — концепт v1.2 (иконки, враги, боссы, прогрессия)</title>
 <style>
   :root{
     --bg:#08091a; --panel:#0d1026; --line:#1c2347;
@@ -37,6 +37,71 @@
 фарфоре, свечение в цвет функции. Палитра игры: циан, фуксия, зелёный, жёлтый, красный, пурпур.
 Каждую иконку потом можно растеризовать в PNG и встроить в игру (как уже сделано с твоими SVG).
 Ниже: состояния портала, вариации врагов и боссов, и концепт прогрессии игрока для v1.2.</p>
+
+<h2>V1.2 — ПОЛНЫЙ ПЛАН (ждёт твоего «ок»)</h2>
+<div class="grid">
+  <div class="card">
+    <div class="name" style="color:var(--green)">ПОРТАЛ КРАСНЫЙ/ЗЕЛЁНЫЙ</div>
+    <div class="hint">запечатан / открыт</div>
+    <div class="tag" style="color:var(--green);border-color:rgba(110,255,140,.4)">уже в игре</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--green)">ШИФР СЕЙВА + АНТИЧИТ</div>
+    <div class="hint">подделка = файл стирается</div>
+    <div class="tag" style="color:var(--green);border-color:rgba(110,255,140,.4)">уже в игре</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--cyan)">20 НОВЫХ ИКОНОК</div>
+    <div class="hint">меню, HUD, валюта, предметы</div>
+    <div class="tag">концепт</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--orange, #ff9628)">3 НОВЫХ ВРАГА</div>
+    <div class="hint">камикадзе, снайпер, делитель</div>
+    <div class="tag">концепт</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--purple)">2 НОВЫХ БОССА + МАСШТАБ</div>
+    <div class="hint">охотник (20), титан (30), цикл 40+</div>
+    <div class="tag">концепт</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--yellow)">УРОВЕНЬ ИГРОКА</div>
+    <div class="hint">XP, перки, мета-прогрессия</div>
+    <div class="tag">концепт</div>
+  </div>
+  <div class="card">
+    <div class="name" style="color:var(--magenta)">РЕЛИЗ V1.2</div>
+    <div class="hint">Neon_Labyrinth-V1.2.py, тег v1.2,<br>пуш на GitHub — после твоего «ок»</div>
+    <div class="tag">план</div>
+  </div>
+</div>
+
+<h2>КАК БУДЕТ ВЫГЛЯДЕТЬ HUD В V1.2 (мок)</h2>
+<div style="max-width:1080px">
+  <svg width="640" height="90" viewBox="0 0 640 90" fill="none" style="max-width:100%">
+    <rect x="4" y="6" width="632" height="78" rx="10" stroke="#1c2347" fill="#0d1026"/>
+    <path d="M36 22 L52 31 L52 49 L36 58 L20 49 L20 31 Z" stroke="#50e6ff" stroke-width="2" fill="rgba(80,230,255,.12)"/>
+    <text x="36" y="46" font-family="Arial" font-size="16" font-weight="bold" fill="#ebebf5" stroke="none" text-anchor="middle">7</text>
+    <text x="70" y="30" font-family="Arial" font-size="11" fill="#7a86b8">HP</text>
+    <rect x="94" y="20" width="200" height="12" rx="6" stroke="#6eff8c" fill="rgba(110,255,140,.08)"/>
+    <rect x="97" y="23" width="140" height="6" rx="3" fill="#6eff8c"/>
+    <text x="302" y="30" font-family="Arial" font-size="11" fill="#6eff8c">70/100</text>
+    <text x="70" y="52" font-family="Arial" font-size="11" fill="#7a86b8">XP</text>
+    <rect x="94" y="42" width="200" height="12" rx="6" stroke="#50e6ff" fill="rgba(80,230,255,.08)"/>
+    <rect x="97" y="45" width="90" height="6" rx="3" fill="#50e6ff"/>
+    <text x="302" y="52" font-family="Arial" font-size="11" fill="#50e6ff">140/280</text>
+    <circle cx="360" cy="40" r="10" stroke="#ffdc5a" stroke-width="2"/>
+    <path d="M360 34 V46 M357 37 H363 M357 43 H363" stroke="#ffdc5a" stroke-width="1.5"/>
+    <text x="378" y="45" font-family="Arial" font-size="13" fill="#ffdc5a">620</text>
+    <path d="M440 30 Q446 24 452 30 V44 H440 Z" stroke="#ffdc5a" stroke-width="2" fill="rgba(255,220,90,.15)"/>
+    <rect x="440" y="44" width="12" height="8" rx="1" stroke="#ffdc5a" stroke-width="2"/>
+    <text x="462" y="45" font-family="Arial" font-size="13" fill="#ffdc5a">24</text>
+    <text x="540" y="45" font-family="Arial" font-size="13" fill="#7a86b8">УР. 7</text>
+  </svg>
+  <p class="sub" style="margin-top:8px">Слева бейдж уровня, под HP — полоса опыта, справа кредиты и
+  патроны. Шрифт и свечение — как в текущем HUD.</p>
+</div>
 
 <h2>МЕНЮ И УПРАВЛЕНИЕ</h2>
 <div class="grid">
