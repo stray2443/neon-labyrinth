@@ -9,7 +9,7 @@
 
 ```
 pip install pygame-ce
-python3 Neon_Labyrinth-V1.3.py
+python3 Neon_Labyrinth-V1.4.py
 ```
 
 На Linux Mint / Ubuntu (защита системного Python):
@@ -44,15 +44,18 @@ python3 -m pip install --user --break-system-packages pygame-ce
 
 С v1.3 в меню появился раздел **ОБНОВЛЕНИЯ** — полная история изменений прямо в игре.
 
+С v1.4: четыре палитры стен (сменяются каждые два уровня) и гексагональный
+бейдж уровня игрока в HUD.
+
 ## Сборка исполняемого файла
 
 ```
-pyinstaller --onefile --windowed Neon_Labyrinth-V1.3.py
+pyinstaller --onefile --windowed Neon_Labyrinth-V1.4.py
 ```
 
 ## Версия
 
-v1.3
+v1.4
 
 ## Об Проэкте
 Этот проэкт сделан по фану вайбкодом нейросетью - Qwen 4 35B A3B Balanced, код и саму игру сделал исключительно он. это фановый проэкт он будет обновляться, сам проэкт задумывался как тест этой нейросети но щас он

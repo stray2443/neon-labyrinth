@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NEON LABIRINT — v1.3
+NEON LABIRINT — v1.4
 3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
@@ -25,7 +25,7 @@ NEON LABIRINT — v1.3
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.3.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.4.py
 """
 
 import os
@@ -44,7 +44,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.3"             # версия игры
+VERSION = "1.4"             # версия игры
 SW, SH = 240, 150          # внутреннее (ретро) разрешение
 SCALE = 4                  # 240*4 x 150*4 = 960x600
 W, H = SW * SCALE, SH * SCALE
@@ -134,6 +134,11 @@ MAX_UPGRADE = 5
 
 # апдейт-лог в игре (меню → «ОБНОВЛЕНИЯ»), с v1.3; новые версии добавляем сюда
 UPDATE_LOG = [
+    ("1.4", "23.12.2026", [
+        "четыре палитры стен — меняются каждые 2 уровня",
+        "гексагональный бейдж уровня игрока в HUD",
+        "цепи и шевроны в новых вариантах текстур",
+    ]),
     ("1.3", "23.12.2026", [
         "апдейт-лог прямо в игре — этот экран",
         "обновлены версия и инструкция на GitHub",
@@ -621,15 +626,18 @@ def make_bg():
 
 def make_wall_textures():
     """Процедурные текстуры стен 64×64 (создаются один раз): неоновые панели.
-    Два варианта — синий (голубые швы) и пурпурный (розовые швы).
+    Четыре варианта: синий/циан, пурпур/фуксия, бирюза/цепи, янтарь/шевроны.
+    Палитра зависит от зоны уровня — стены не выглядят однообразно.
     Стабильная текстура заменяет старый «шахматный» плоский цвет —
     стены перестают плыть/мерцать при движении."""
     texs = []
     variants = [
         ((22, 40, 66), (58, 168, 205), (12, 16, 30)),    # синий / циан
         ((44, 28, 70), (196, 96, 235), (18, 12, 32)),    # пурпур / фуксия
+        ((16, 48, 44), (64, 220, 170), (8, 20, 24)),     # бирюза / цепи
+        ((52, 40, 20), (255, 170, 60), (22, 14, 10)),    # янтарь / шевроны
     ]
-    for base, neon, dark in variants:
+    for vi, (base, neon, dark) in enumerate(variants):
         s = pygame.Surface((64, 64))
         s.fill(base)
         hi = tuple(min(255, c + 26) for c in base)
@@ -658,6 +666,25 @@ def make_wall_textures():
         # динамическая подсветка рёбер (дававшая мерцание) больше не нужна
         pygame.draw.rect(s, tuple(min(255, int(c * 1.6)) for c in neon), (0, 0, 64, 1))
         pygame.draw.rect(s, dark, (0, 62, 64, 2))
+        if vi == 2:
+            # «цепь»: дорожки и светящиеся узлы поверх панелей
+            pygame.draw.line(s, neon, (6, 46), (26, 46), 2)
+            pygame.draw.line(s, neon, (26, 46), (26, 58), 2)
+            pygame.draw.circle(s, neon, (6, 46), 3)
+            pygame.draw.circle(s, (220, 255, 240), (26, 58), 2)
+            pygame.draw.line(s, neon, (40, 10), (58, 10), 2)
+            pygame.draw.line(s, neon, (40, 10), (40, 24), 2)
+            pygame.draw.circle(s, (220, 255, 240), (58, 10), 2)
+            pygame.draw.rect(s, tuple(int(c * 0.7) for c in neon), (44, 44, 12, 2))
+        if vi == 3:
+            # «опасность»: диагональные шевроны в нижней половине
+            for k in range(-48, 80, 14):
+                pygame.draw.line(s, tuple(int(c * 0.75) for c in neon),
+                                 (k, 62), (k + 14, 48), 3)
+            pygame.draw.rect(s, tuple(min(255, int(c * 1.3)) for c in neon),
+                             (8, 8, 6, 6))
+            pygame.draw.rect(s, tuple(min(255, int(c * 1.3)) for c in neon),
+                             (50, 8, 6, 6))
         texs.append(s)
     return texs
 
@@ -1813,7 +1840,9 @@ def main():
             # зависит от кадра — стены больше не плывут при движении.
             # Динамическая подсветка рёбер убрана (она и давала мерцание),
             # кромки теперь запечены в саму текстуру.
-            tex = wall_texs[(mx + my) % 2]
+            # палитра стен меняется каждые 2 уровня — лабиринт не однообразный
+            zone = (rg.get("level", 1) - 1) // 2
+            tex = wall_texs[(zone + (mx + my) % 2) % len(wall_texs)]
             tx = int(wallx * 64) % 64
             col_slice = pygame.transform.scale(
                 tex.subsurface((tx, 0, 1, 64)), (1, lh))
@@ -1990,7 +2019,15 @@ def main():
             # левая панель: уровень и прогресс ячеек
             boss_alive = any(en["kind"] == "boss" for en in g["enemies"])
             portal_open = g["cells_got"] >= g["cells_need"] and not boss_alive
-            view.blit(font_mid.render(f"УРОВЕНЬ {g['level']}", True, WHITE), (26, 20))
+            # гексагональный бейдж — уровень игрока (визуал v1.3+)
+            bpx, bpy = 42, 36
+            hpts = [(bpx + math.cos(a) * 18, bpy + math.sin(a) * 18)
+                    for a in [math.pi / 2 + i * math.pi / 3 for i in range(6)]]
+            pygame.draw.polygon(view, (10, 22, 40), hpts)
+            pygame.draw.polygon(view, CYAN, hpts, 2)
+            lv = font_mid.render(str(data.get("p_level", 1)), True, CYAN)
+            view.blit(lv, lv.get_rect(center=(bpx, bpy)))
+            view.blit(font_mid.render(f"УРОВЕНЬ {g['level']}", True, WHITE), (70, 22))
             if portal_open:
                 c = GREEN if int(t * 3) % 2 == 0 else WHITE
                 view.blit(font_sml.render("ВСЕ ЯЧЕЙКИ СОБРАНЫ", True, c), (26, 50))
@@ -2027,8 +2064,6 @@ def main():
                 view.blit(bt, bt.get_rect(midbottom=(W // 2, 54)))
             draw_uicon(view, "score", 34, 127, 18, DIM)
             view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (50, 118))
-            view.blit(font_sml.render(f"УР. ИГРОКА: {data.get('p_level', 1)}",
-                                      True, CYAN), (26, 96))
             draw_coin(view, 33, 142, 6)
             view.blit(font_sml.render(f"Кредиты: {g['credits']}", True, YELLOW),
                       (44, 134))
