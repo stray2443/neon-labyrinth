@@ -45,8 +45,8 @@ import pygame
 
 # ---------- настройки ----------
 VERSION = "1.3"             # версия игры
-SW, SH = 240, 150          # внутреннее (ретро) разрешение
-SCALE = 4                  # 240*4 x 150*4 = 960x600
+SW, SH = 480, 300          # внутреннее разрешение (v1.3: вдвое выше — менее «пиксельно»)
+SCALE = 2                  # 480*2 x 300*2 = 960x600
 W, H = SW * SCALE, SH * SCALE
 FPS = 60
 FOV_PLANE = 0.66           # "~66 градусов"
@@ -937,11 +937,13 @@ def draw_icon(surf, key, cx, cy):
                                           (cx + 1, cy + 9)])
         pygame.draw.line(surf, GREEN, (cx - 13, cy - 4), (cx - 5, cy - 4), 2)
         pygame.draw.line(surf, GREEN, (cx - 13, cy + 4), (cx - 5, cy + 4), 2)
-    elif key == "ammo":                                   # гильза
-        pygame.draw.rect(surf, ORANGE, (cx - 5, cy - 3, 10, 14), border_radius=2)
+    elif key == "ammo":                                   # пуля (как в концепте v1.2)
+        pygame.draw.rect(surf, ORANGE, (cx - 6, cy, 12, 14), border_radius=2)
         pygame.draw.polygon(surf, (255, 205, 130),
-                            [(cx - 5, cy - 3), (cx + 5, cy - 3), (cx, cy - 12)])
-        pygame.draw.rect(surf, (130, 90, 35), (cx - 5, cy + 7, 10, 4))
+                            [(cx - 6, cy), (cx - 6, cy - 6), (cx, cy - 13),
+                             (cx + 6, cy - 6), (cx + 6, cy)])
+        pygame.draw.line(surf, (255, 225, 160), (cx - 6, cy + 4), (cx + 6, cy + 4), 2)
+        pygame.draw.line(surf, (130, 90, 35), (cx - 6, cy + 10), (cx + 6, cy + 10), 2)
 
 
 # иконки UI: белые RGBA PNG 96x96, base64 (из SVG пользователя)
@@ -978,40 +980,42 @@ def _draw_fallback_icon(key):
     """Векторная иконка (белый контур 96×96) — запасной вариант, если base64 битый."""
     s = pygame.Surface((96, 96), pygame.SRCALPHA)
     W = (255, 255, 255, 255)
+    # геометрия 1:1 с концептом v1.2 (icons_concept.html, viewBox 64 → 96 px)
     if key == "btn_play":
-        pygame.draw.circle(s, W, (48, 48), 34, 4)
-        pygame.draw.polygon(s, W, [(40, 32), (68, 48), (40, 64)], 4)
+        pygame.draw.circle(s, W, (48, 48), 39, 4)          # круг r=26
+        pygame.draw.polygon(s, W, [(36, 27), (69, 48), (36, 69)], 4)
     elif key == "btn_upgrade":
-        pygame.draw.line(s, W, (48, 20), (48, 66), 5)
-        pygame.draw.polygon(s, W, [(32, 36), (48, 20), (64, 36)], 5)
-        pygame.draw.line(s, W, (26, 76), (70, 76), 4)
+        pygame.draw.line(s, W, (48, 18), (48, 60), 5)      # стрелка вверх
+        pygame.draw.polygon(s, W, [(30, 36), (48, 18), (66, 36)], 5)
+        pygame.draw.line(s, W, (24, 75), (72, 75), 4)      # две основания
+        pygame.draw.line(s, W, (33, 66), (63, 66), 3)
     elif key in ("fs_on", "fs_off"):
-        for cx, cy, sx, sy in ((24, 24, 1, 1), (72, 24, -1, 1),
-                               (24, 72, 1, -1), (72, 72, -1, -1)):
-            pygame.draw.line(s, W, (cx, cy), (cx + 18 * sx, cy), 5)
-            pygame.draw.line(s, W, (cx, cy), (cx, cy + 18 * sy), 5)
+        for cx, cy, sx, sy in ((18, 18, 1, 1), (78, 18, -1, 1),
+                               (18, 78, 1, -1), (78, 78, -1, -1)):
+            pygame.draw.line(s, W, (cx, cy), (cx + 27 * sx, cy), 5)
+            pygame.draw.line(s, W, (cx, cy), (cx, cy + 27 * sy), 5)
         if key == "fs_on":
-            pygame.draw.rect(s, W, (40, 40, 16, 16), 4)
+            pygame.draw.rect(s, W, (36, 36, 24, 24), 4, border_radius=4)
         else:
-            pygame.draw.rect(s, W, (36, 36, 24, 24), 4)
+            pygame.draw.rect(s, W, (39, 39, 18, 18), 4)
     elif key in ("snd_on", "snd_off"):
-        pygame.draw.polygon(s, W, [(24, 38), (36, 38), (52, 24),
-                                   (52, 72), (36, 58), (24, 58)], 4)
+        pygame.draw.polygon(s, W, [(21, 39), (33, 39), (51, 24),
+                                   (51, 72), (33, 57), (21, 57)], 4)
         if key == "snd_on":
-            pygame.draw.arc(s, W, (56, 30, 24, 36), -1.1, 1.1, 4)
-            pygame.draw.arc(s, W, (64, 20, 32, 56), -1.1, 1.1, 4)
+            pygame.draw.arc(s, W, (54, 33, 27, 48), -1.05, 1.05, 4)
+            pygame.draw.arc(s, W, (63, 22, 42, 70), -1.05, 1.05, 4)
         else:
-            pygame.draw.line(s, W, (60, 36), (80, 60), 5)
-            pygame.draw.line(s, W, (80, 36), (60, 60), 5)
+            pygame.draw.line(s, W, (60, 36), (78, 60), 5)
+            pygame.draw.line(s, W, (78, 36), (60, 60), 5)
     elif key == "btn_exit":
-        pygame.draw.line(s, W, (40, 20), (24, 20), 5)
-        pygame.draw.line(s, W, (24, 20), (24, 76), 5)
-        pygame.draw.line(s, W, (24, 76), (40, 76), 5)
-        pygame.draw.line(s, W, (44, 48), (76, 48), 5)
-        pygame.draw.polygon(s, W, [(66, 38), (78, 48), (66, 58)], 4)
+        pygame.draw.line(s, W, (57, 18), (24, 18), 5)      # дверной косяк
+        pygame.draw.line(s, W, (24, 18), (24, 78), 5)
+        pygame.draw.line(s, W, (24, 78), (57, 78), 5)
+        pygame.draw.line(s, W, (42, 48), (78, 48), 5)      # стрела наружу
+        pygame.draw.polygon(s, W, [(66, 36), (78, 48), (66, 60)], 4)
     elif key == "score":
-        pygame.draw.polygon(s, W, [(48, 16), (58, 38), (80, 48), (58, 58),
-                                   (48, 80), (38, 58), (16, 48), (38, 38)], 4)
+        pygame.draw.polygon(s, W, [(48, 15), (55, 39), (81, 48), (55, 57),
+                                   (48, 81), (41, 57), (15, 48), (41, 39)], 4)
     elif key == "updates":
         pygame.draw.rect(s, W, (22, 14, 52, 68), 5, border_radius=8)
         pygame.draw.line(s, W, (32, 32), (64, 32), 4)
@@ -1923,7 +1927,8 @@ def main():
         #  поверх готового кадра, см. draw_gun)
 
         # ----- апскейл + тряска -----
-        big = pygame.transform.scale(world, (W, H))
+        # сглаженный апскейл: картинка без рваных пикселей (запрос v1.3)
+        big = pygame.transform.smoothscale(world, (W, H))
         shx = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
         shy = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
         view.fill(BG)
@@ -2084,13 +2089,15 @@ def main():
             xf = min(1.0, data.get("p_xp", 0) / max(1, xp_n))
             view.blit(font_sml.render(f"УР. {pl}  ·  {data.get('p_xp', 0)}/{xp_n} XP",
                                       True, CYAN), (26, H - 88))
-            pygame.draw.rect(view, (10, 26, 40), (26, H - 22, 270, 10),
-                             border_radius=4)
+            # шкала опыта как в мок-концепте: скруглённый трек, циан-рамка, светлый филл
+            pygame.draw.rect(view, (12, 30, 46), (26, H - 24, 270, 12),
+                             border_radius=6)
             if xf > 0:
-                pygame.draw.rect(view, CYAN, (28, H - 20, int(266 * xf), 6),
+                pygame.draw.rect(view, (120, 240, 255),
+                                 (29, H - 21, int(264 * xf), 6),
                                  border_radius=3)
-            pygame.draw.rect(view, (58, 120, 160), (26, H - 22, 270, 10), 1,
-                             border_radius=4)
+            pygame.draw.rect(view, (60, 150, 190), (26, H - 24, 270, 12), 2,
+                             border_radius=6)
             if g["hurt_t"] > 0:      # белая вспышка рамки при уроне
                 pygame.draw.rect(view, WHITE, (22, H - 44, 280, 22), 2,
                                  border_radius=5)
