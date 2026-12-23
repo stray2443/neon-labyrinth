@@ -481,6 +481,15 @@ _BASE = {}
 _SHADE_CACHE = {}
 
 
+def _asset_sprite(key, size=48):
+    """Спрайт отдельным файлом из assets/ (растеризован из концепта v1.2)."""
+    ap = os.path.join(data_dir(), "assets", key + ".png")
+    if os.path.exists(ap):
+        return pygame.transform.smoothscale(
+            pygame.image.load(ap).convert_alpha(), (size, size))
+    return None
+
+
 def base_sprite(kind):
     if kind in _BASE:
         return _BASE[kind]
@@ -568,25 +577,44 @@ def base_sprite(kind):
             pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
             pygame.draw.circle(s, WHITE, (24, 24), 4)
     elif kind == "health":
-        pygame.draw.rect(s, (30, 60, 40), (8, 8, 32, 32), border_radius=6)
-        pygame.draw.rect(s, GREEN, (20, 12, 8, 24))
-        pygame.draw.rect(s, GREEN, (12, 20, 24, 8))
+        # аптечка: ассет концепта (рамка + крест), иначе рисуем сами
+        a = _asset_sprite("health")
+        if a:
+            s.blit(a, (0, 0))
+        else:
+            pygame.draw.rect(s, (30, 60, 40), (8, 8, 32, 32), border_radius=6)
+            pygame.draw.rect(s, GREEN, (20, 12, 8, 24))
+            pygame.draw.rect(s, GREEN, (12, 20, 24, 8))
     elif kind == "ammo":
-        pygame.draw.rect(s, (70, 60, 20), (10, 14, 28, 22), border_radius=4)
-        pygame.draw.rect(s, YELLOW, (14, 18, 6, 14))
-        pygame.draw.rect(s, YELLOW, (22, 18, 6, 14))
-        pygame.draw.rect(s, YELLOW, (30, 18, 6, 14))
+        # патроны: пуля из концепта (наконечник + гильза), иначе ящик
+        a = _asset_sprite("ammo")
+        if a:
+            s.blit(a, (0, 0))
+        else:
+            pygame.draw.rect(s, (70, 60, 20), (10, 14, 28, 22), border_radius=4)
+            pygame.draw.rect(s, YELLOW, (14, 18, 6, 14))
+            pygame.draw.rect(s, YELLOW, (22, 18, 6, 14))
+            pygame.draw.rect(s, YELLOW, (30, 18, 6, 14))
     elif kind == "portal":
-        pygame.draw.circle(s, GREEN, (24, 24), 20, 4)
-        pygame.draw.circle(s, (180, 255, 200), (24, 24), 12, 2)
-        pygame.draw.circle(s, GREEN, (24, 24), 6)
+        # открытый портал: кольца концепта
+        a = _asset_sprite("portal")
+        if a:
+            s.blit(a, (0, 0))
+        else:
+            pygame.draw.circle(s, GREEN, (24, 24), 20, 4)
+            pygame.draw.circle(s, (180, 255, 200), (24, 24), 12, 2)
+            pygame.draw.circle(s, GREEN, (24, 24), 6)
     elif kind == "portal_locked":
-        # запечатанный портал: красные кольца + крест «запрет»
-        pygame.draw.circle(s, RED, (24, 24), 20, 4)
-        pygame.draw.circle(s, (255, 150, 140), (24, 24), 12, 2)
-        pygame.draw.circle(s, (90, 20, 20), (24, 24), 6)
-        pygame.draw.line(s, RED, (15, 15), (33, 33), 3)
-        pygame.draw.line(s, RED, (33, 15), (15, 33), 3)
+        # запечатанный портал: концепт (красные кольца + крест), иначе сами
+        a = _asset_sprite("portal_locked")
+        if a:
+            s.blit(a, (0, 0))
+        else:
+            pygame.draw.circle(s, RED, (24, 24), 20, 4)
+            pygame.draw.circle(s, (255, 150, 140), (24, 24), 12, 2)
+            pygame.draw.circle(s, (90, 20, 20), (24, 24), 6)
+            pygame.draw.line(s, RED, (15, 15), (33, 33), 3)
+            pygame.draw.line(s, RED, (33, 15), (15, 33), 3)
     elif kind == "bullet":
         pygame.draw.circle(s, RED, (24, 24), 10)
         pygame.draw.circle(s, (255, 200, 200), (24, 24), 5)
@@ -1984,7 +2012,7 @@ def main():
             ui = pygame.Surface((W, H), pygame.SRCALPHA)
             draw_panel(ui, 12, 12, 268, 96)                    # слева: уровень/ячейки
             draw_panel(ui, 12, H - 74, 292, 62, border=(90, 220, 140))   # здоровье
-            draw_panel(ui, W - 244, H - 74, 232, 62, border=(230, 190, 80))  # патроны
+            # патроны — без рамки, как в мок-концепте v1.2
             view.blit(ui, (0, 0))
 
             # миникарта (справа вверху) — в неоновой рамке
@@ -2131,17 +2159,17 @@ def main():
                 pygame.draw.rect(view, WHITE, (22, H - 44, 280, 22), 2,
                                  border_radius=5)
 
-            # патроны (справа внизу) — крупная цифра + гильза
+            # патроны (справа внизу) — как в мок-концепте: пуля + крупная цифра
             ac = YELLOW if g["ammo"] > 5 else RED
             if g["ammo"] <= 0 and int(t * 4) % 2 == 0:
                 ac = (255, 170, 170)
-            view.blit(font_sml.render("ПАТРОНЫ", True, DIM), (W - 196, H - 68))
+            view.blit(font_sml.render("ПАТРОНЫ", True, DIM), (W - 150, H - 68))
             if _icon_color_ok("ammo"):
-                draw_uicon(view, "ammo", W - 214, H - 36, 30, None)
+                draw_uicon(view, "ammo", W - 190, H - 32, 42, None)
             else:
-                draw_icon(view, "ammo", W - 216, H - 36)
+                draw_icon(view, "ammo", W - 190, H - 34)
             num = font_num.render(str(g["ammo"]), True, ac)
-            view.blit(num, num.get_rect(midleft=(W - 196, H - 36)))
+            view.blit(num, num.get_rect(midleft=(W - 158, H - 32)))
 
             # версия игры (под миникартой)
             ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
