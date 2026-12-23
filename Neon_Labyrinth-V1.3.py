@@ -558,9 +558,15 @@ def base_sprite(kind):
                              (24 + math.cos(a) * 22, 24 + math.sin(a) * 22),
                              (24 + math.cos(a) * 24, 24 + math.sin(a) * 24), 2)
     elif kind == "cell":
-        pygame.draw.polygon(s, CYAN, [(24, 6), (40, 24), (24, 42), (8, 24)])
-        pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
-        pygame.draw.circle(s, WHITE, (24, 24), 4)
+        # энерго-ячейка: файл-ассет из концепта v1.2 (ромб с контуром и ядром)
+        ap = os.path.join(data_dir(), "assets", "cell.png")
+        if os.path.exists(ap):
+            s.blit(pygame.transform.smoothscale(
+                pygame.image.load(ap).convert_alpha(), (48, 48)), (0, 0))
+        else:
+            pygame.draw.polygon(s, CYAN, [(24, 6), (40, 24), (24, 42), (8, 24)])
+            pygame.draw.polygon(s, (20, 60, 80), [(24, 12), (34, 24), (24, 36), (14, 24)])
+            pygame.draw.circle(s, WHITE, (24, 24), 4)
     elif kind == "health":
         pygame.draw.rect(s, (30, 60, 40), (8, 8, 32, 32), border_radius=6)
         pygame.draw.rect(s, GREEN, (20, 12, 8, 24))
@@ -1026,15 +1032,34 @@ def _draw_fallback_icon(key):
     return s
 
 
+_HAVE_ASSETS = None
+
+
+def _icon_color_ok(key):
+    """Есть ли файл-иконка в assets/ (тогда рисуем её цвета концепта)."""
+    global _HAVE_ASSETS
+    if _HAVE_ASSETS is None:
+        d = os.path.join(data_dir(), "assets")
+        _HAVE_ASSETS = set(os.listdir(d)) if os.path.isdir(d) else set()
+    return key + ".png" in _HAVE_ASSETS
+
+
 def _icon_raw(key):
-    """Иконка из встроенного base64; при битом base64 — векторный запасной вариант."""
+    """Иконки — отдельными файлами: assets/<key>.png (растеризованы из
+    концепта v1.2). Нет файла — встроенный base64, потом векторный фолбэк."""
     s = _ICONS.get(key)
     if s is None:
+        apath = os.path.join(data_dir(), "assets", key + ".png")
         try:
-            s = pygame.image.load(
-                io.BytesIO(base64.b64decode(ICONS_B64[key]))).convert_alpha()
+            if not os.path.exists(apath):
+                raise FileNotFoundError(apath)
+            s = pygame.image.load(apath).convert_alpha()
         except Exception:
-            s = _draw_fallback_icon(key)
+            try:
+                s = pygame.image.load(
+                    io.BytesIO(base64.b64decode(ICONS_B64[key]))).convert_alpha()
+            except Exception:
+                s = _draw_fallback_icon(key)
         _ICONS[key] = s
     return s
 
@@ -2063,9 +2088,13 @@ def main():
                 bt = font_sml.render(
                     f"БОСС  {max(0, boss['hp'])} / {boss['max_hp']}", True, WHITE)
                 view.blit(bt, bt.get_rect(midbottom=(W // 2, 54)))
-            draw_uicon(view, "score", 34, 127, 18, DIM)
+            draw_uicon(view, "score", 34, 127, 20,
+                       None if _icon_color_ok("score") else DIM)
             view.blit(font_sml.render(f"Счёт: {g['score']}", True, DIM), (50, 118))
-            draw_coin(view, 33, 142, 6)
+            if _icon_color_ok("coin"):
+                draw_uicon(view, "coin", 33, 142, 20, None)
+            else:
+                draw_coin(view, 33, 142, 6)
             view.blit(font_sml.render(f"Кредиты: {g['credits']}", True, YELLOW),
                       (44, 134))
 
@@ -2107,7 +2136,10 @@ def main():
             if g["ammo"] <= 0 and int(t * 4) % 2 == 0:
                 ac = (255, 170, 170)
             view.blit(font_sml.render("ПАТРОНЫ", True, DIM), (W - 196, H - 68))
-            draw_icon(view, "ammo", W - 216, H - 36)
+            if _icon_color_ok("ammo"):
+                draw_uicon(view, "ammo", W - 214, H - 36, 30, None)
+            else:
+                draw_icon(view, "ammo", W - 216, H - 36)
             num = font_num.render(str(g["ammo"]), True, ac)
             view.blit(num, num.get_rect(midleft=(W - 196, H - 36)))
 
@@ -2171,7 +2203,8 @@ def main():
                       "snd_on" if sound_on[0] else "snd_off",
                       "updates", "btn_exit")[i]
                 draw_uicon(ui, ic, x + pw - 30, y + ph // 2, 30,
-                           CYAN if sel else (120, 126, 155))
+                           None if _icon_color_ok(ic) else
+                           (CYAN if sel else (120, 126, 155)))
                 menu_rects.append(r)
             view.blit(ui, (0, 0))
 
