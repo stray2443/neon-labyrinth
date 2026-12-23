@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NEON LABIRINT — v1.2
+NEON LABIRINT — v1.3
 3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
@@ -25,7 +25,7 @@ NEON LABIRINT — v1.2
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.2.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.3.py
 """
 
 import os
@@ -44,7 +44,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.2"             # версия игры
+VERSION = "1.3"             # версия игры
 SW, SH = 240, 150          # внутреннее (ретро) разрешение
 SCALE = 4                  # 240*4 x 150*4 = 960x600
 W, H = SW * SCALE, SH * SCALE
@@ -59,6 +59,7 @@ _SHOP_TEST = os.environ.get("NEON_SHOP_TEST", "0") == "1"
 _SHOT = os.environ.get("NEON_SHOT", "0") == "1"   # скриншоты для визуальной проверки
 _UI_SHOT = os.environ.get("NEON_UI_SHOT", "0") == "1"   # скриншоты меню
 _UI_SHOP = os.environ.get("NEON_UI_SHOP", "0") == "1"   # скриншоты магазина
+_UI_UPDATES = os.environ.get("NEON_UI_UPDATES", "0") == "1"  # скриншоты апдейт-лога
 _BOSS_TEST = os.environ.get("NEON_BOSS_TEST", "0") == "1"  # автотест боссов
 
 # ---------- цвета ----------
@@ -130,6 +131,33 @@ UPGRADES = [
     ("ammo",     "БОЕЗАПАС",    "+6 патронов на старте"),
 ]
 MAX_UPGRADE = 5
+
+# апдейт-лог в игре (меню → «ОБНОВЛЕНИЯ»), с v1.3; новые версии добавляем сюда
+UPDATE_LOG = [
+    ("1.3", "23.12.2026", [
+        "апдейт-лог прямо в игре — этот экран",
+        "обновлены версия и инструкция на GitHub",
+        "личный архив старых версий (локальная папка)",
+    ]),
+    ("1.2", "22.12.2026", [
+        "уровень игрока: XP, награды, полоса опыта в HUD",
+        "новые враги: камикадзе, снайпер, делитель",
+        "боссы: охотник (20), титан (30), цикл 40+",
+        "иконки в меню и HUD",
+        "шифрование сейва + античит (подделка = стирание)",
+    ]),
+    ("1.1", "22.12.2026", [
+        "босс каждые 10 уровней: HP-бар, портал запечатан",
+        "улучшены текстуры стен и пушка",
+    ]),
+    ("1.0", "22.12.2026", [
+        "первый релиз: raycast-движок, неоновый лабиринт",
+        "процедурные текстуры, перспектива пола/потолка",
+        "враги: ползун, стрелок, брут",
+        "магазин прокачек, кредиты, сохранение",
+        "звуки, пауза, меню, полный экран",
+    ]),
+]
 
 
 def upgrade_cost(level):
@@ -245,7 +273,7 @@ def load_save():
 
 
 def save_save(data):
-    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP:
+    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP or _UI_UPDATES:
         return          # автотесты не трогают реальный файл сохранений
     try:
         with open(os.path.join(data_dir(), SAVE_FILE), "w", encoding="utf-8") as f:
@@ -961,6 +989,11 @@ def _draw_fallback_icon(key):
     elif key == "score":
         pygame.draw.polygon(s, W, [(48, 16), (58, 38), (80, 48), (58, 58),
                                    (48, 80), (38, 58), (16, 48), (38, 38)], 4)
+    elif key == "updates":
+        pygame.draw.rect(s, W, (22, 14, 52, 68), 5, border_radius=8)
+        pygame.draw.line(s, W, (32, 32), (64, 32), 4)
+        pygame.draw.line(s, W, (32, 48), (64, 48), 4)
+        pygame.draw.line(s, W, (32, 64), (52, 64), 4)
     else:
         pygame.draw.circle(s, W, (48, 48), 30, 4)
     return s
@@ -1063,6 +1096,8 @@ def main():
         state = "play"
     elif _UI_SHOP:
         state = "shop"
+    elif _UI_UPDATES:
+        state = "updates"
     else:
         state = "menu"
 
@@ -1135,7 +1170,9 @@ def main():
             for s in snd.values():
                 if hasattr(s, "set_volume"):
                     s.set_volume(v)
-        elif idx == 4:                     # выход
+        elif idx == 4:                     # апдейт-лог
+            state = "updates"
+        elif idx == 5:                     # выход
             running = False
 
     def commit_credits():
@@ -1347,8 +1384,10 @@ def main():
                 if e.key == pygame.K_ESCAPE:
                     if state == "play":
                         paused = not paused
-                    elif state in ("over", "shop"):
+                    elif state in ("over", "shop", "updates"):
                         state = "menu"
+                if e.key == pygame.K_m and state == "updates":
+                    state = "menu"
                 if e.key == pygame.K_p and state == "play":
                     paused = not paused
                 if e.key == pygame.K_m and state == "play" and paused:
@@ -1358,9 +1397,9 @@ def main():
                     state = "menu"
                 if state == "menu":
                     if e.key in (pygame.K_UP, pygame.K_w):
-                        menu_sel = (menu_sel - 1) % 5
+                        menu_sel = (menu_sel - 1) % 6
                     elif e.key in (pygame.K_DOWN, pygame.K_s):
-                        menu_sel = (menu_sel + 1) % 5
+                        menu_sel = (menu_sel + 1) % 6
                     elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
                         menu_activate(menu_sel)
                 elif state == "shop":
@@ -1705,12 +1744,12 @@ def main():
                         g["visited"].add((xx, yy))
 
         # ================= отрисовка 3D-сцены =================
-        if state in ("menu", "shop"):
+        if state in ("menu", "shop", "updates"):
             # фон меню — демо-камера медленно вращается по лабиринту
             demo_g["ang"] = (demo_g["ang"] + 0.22 * dt) % (2 * math.pi)
             for it in demo_g["cells"]:
                 it["bob"] += dt
-        rg = demo_g if state in ("menu", "shop") else g
+        rg = demo_g if state in ("menu", "shop", "updates") else g
 
         world = pygame.Surface((SW, SH))
         world.blit(ceil_surf, (0, 0))
@@ -2063,6 +2102,7 @@ def main():
                       "ПРОКАЧКА",
                       f"ПОЛНЫЙ ЭКРАН: {'ВКЛ' if fs_on[0] else 'ВЫКЛ'}",
                       f"ЗВУК: {'ВКЛ' if sound_on[0] else 'ВЫКЛ'}",
+                      "ОБНОВЛЕНИЯ",
                       "ВЫХОД"]
             ui = pygame.Surface((W, H), pygame.SRCALPHA)
             menu_rects = []
@@ -2091,7 +2131,7 @@ def main():
                 ic = ("btn_play", "btn_upgrade",
                       "fs_on" if fs_on[0] else "fs_off",
                       "snd_on" if sound_on[0] else "snd_off",
-                      "btn_exit")[i]
+                      "updates", "btn_exit")[i]
                 draw_uicon(ui, ic, x + pw - 30, y + ph // 2, 30,
                            CYAN if sel else (120, 126, 155))
                 menu_rects.append(r)
@@ -2116,6 +2156,26 @@ def main():
             view.blit(hint, hint.get_rect(center=(W // 2, H - 20)))
             ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
             view.blit(ver, ver.get_rect(topright=(W - 14, 12)))
+        elif state == "updates":
+            # экран апдейт-лога (v1.3)
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 210))
+            view.blit(ov, (0, 0))
+            title = neon_text(font_mid, "ОБНОВЛЕНИЯ", CYAN, MAGENTA)
+            view.blit(title, title.get_rect(center=(W // 2, 42)))
+            y = 80
+            for ver, date, lines in UPDATE_LOG:
+                view.blit(font_mid.render(f"v{ver}  ·  {date}", True, YELLOW),
+                          (70, y))
+                y += 26
+                for ln in lines:
+                    view.blit(font_sml.render("•  " + ln, True, (205, 211, 240)),
+                              (88, y))
+                    y += 19
+                y += 8
+            tip = font_sml.render("ESC / M — назад в меню", True, DIM)
+            view.blit(tip, tip.get_rect(center=(W // 2, H - 22)))
+
         elif state == "shop":
             ov = pygame.Surface((W, H), pygame.SRCALPHA)
             ov.fill((4, 4, 14, 185))
@@ -2243,7 +2303,7 @@ def main():
 
         if _SHOT and frame in (30, 90):
             pygame.image.save(view, f"neon_shot_{frame}.png")
-        if (_UI_SHOT or _UI_SHOP) and frame in (40, 85):
+        if (_UI_SHOT or _UI_SHOP or _UI_UPDATES) and frame in (40, 85):
             pygame.image.save(view, f"neon_ui_{state}_{frame}.png")
 
         # ----- масштабируем логическую сцену на экран (с чёрными полями) -----

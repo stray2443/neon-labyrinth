@@ -9,7 +9,7 @@
 
 ```
 pip install pygame-ce
-python3 Neon_Labyrinth-V1.2.py
+python3 Neon_Labyrinth-V1.3.py
 ```
 
 На Linux Mint / Ubuntu (защита системного Python):
@@ -42,15 +42,17 @@ python3 -m pip install --user --break-system-packages pygame-ce
 ползунов. Боссы циклом: **страж → охотник → титан** (HP растёт с каждым циклом).
 Файл сейва зашифрован, а при подделке игры его стирает.
 
+С v1.3 в меню появился раздел **ОБНОВЛЕНИЯ** — полная история изменений прямо в игре.
+
 ## Сборка исполняемого файла
 
 ```
-pyinstaller --onefile --windowed Neon_Labyrinth-V1.2.py
+pyinstaller --onefile --windowed Neon_Labyrinth-V1.3.py
 ```
 
 ## Версия
 
-v1.2
+v1.3
 
 ## Об Проэкте
 Этот проэкт сделан по фану вайбкодом нейросетью - Qwen 4 35B A3B Balanced, код и саму игру сделал исключительно он. это фановый проэкт он будет обновляться, сам проэкт задумывался как тест этой нейросети но щас он
