@@ -60,6 +60,7 @@ _SHOT = os.environ.get("NEON_SHOT", "0") == "1"   # скриншоты для в
 _UI_SHOT = os.environ.get("NEON_UI_SHOT", "0") == "1"   # скриншоты меню
 _UI_SHOP = os.environ.get("NEON_UI_SHOP", "0") == "1"   # скриншоты магазина
 _UI_UPDATES = os.environ.get("NEON_UI_UPDATES", "0") == "1"  # скриншоты апдейт-лога
+_UI_SET = os.environ.get("NEON_UI_SETTINGS", "0") == "1"     # скриншоты настроек
 _BOSS_TEST = os.environ.get("NEON_BOSS_TEST", "0") == "1"  # автотест боссов
 
 # ---------- цвета ----------
@@ -134,6 +135,13 @@ MAX_UPGRADE = 5
 
 # апдейт-лог в игре (меню → «ОБНОВЛЕНИЯ»), с v1.3; новые версии добавляем сюда
 UPDATE_LOG = [
+    ("1.4", "24.12.2026", [
+        "выбор перка при повышении уровня (рогалик)",
+        "рывок на Shift (перезарядка 2 с)",
+        "элитные враги с 12-го уровня: жёлтое кольцо, двойной дроп",
+        "настройки: чувствительность мыши, громкость, тряска",
+        "статистика забега на экране смерти",
+    ]),
     ("1.3", "23.12.2026", [
         "апдейт-лог прямо в игре — этот экран",
         "четыре палитры стен — меняются каждые 2 уровня",
@@ -171,16 +179,20 @@ def upgrade_cost(level):
 
 
 def player_stats(data):
-    """Боевые характеристики игрока с учётом прокачек и уровня игрока (v1.2)."""
+    """Боевые характеристики: прокачки + уровень игрока (v1.2) + перки (v1.4)."""
     u = data.get("upgrades", {})
+    pk = data.get("perks", {})
     pl = max(1, int(data.get("p_level", 1)))
     return {
         # каждый уровень: +3 макс. HP; каждый 3-й: +1 урон; каждый 5-й: +5% скорость
-        "max_hp": 100 + 20 * u.get("max_hp", 0) + 3 * (pl - 1),
-        "dmg":    1 + u.get("damage", 0) + (pl - 1) // 3,
+        "max_hp": 100 + 20 * u.get("max_hp", 0) + 3 * (pl - 1) + 15 * pk.get("hp", 0),
+        "dmg":    1 + u.get("damage", 0) + (pl - 1) // 3 + pk.get("dmg", 0),
         "cool":   max(0.10, 0.28 * (0.92 ** u.get("firerate", 0))),
-        "spd":    (2.7 + 0.15 * u.get("speed", 0)) * (1 + 0.05 * (pl // 5)),
+        "spd":    (2.7 + 0.15 * u.get("speed", 0)) * (1 + 0.05 * (pl // 5))
+                  * (1 + 0.08 * pk.get("spd", 0)),
         "ammo":   24 + 6 * u.get("ammo", 0),
+        "crit":   0.10 * pk.get("crit", 0),
+        "vamp":   0.06 * pk.get("vamp", 0),
     }
 
 
@@ -244,7 +256,9 @@ def load_save():
     global _anticheat_wiped
     default = {"hiscore": 0, "credits": 0,
                "upgrades": {k: 0 for k, _, _ in UPGRADES},
-               "p_level": 1, "p_xp": 0}
+               "p_level": 1, "p_xp": 0,
+               "perks": {k: 0 for k, _, _ in PERKS},
+               "settings": {"sens": 1.0, "vol": 1.0, "shake": True}}
     path = _save_path()
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -263,12 +277,19 @@ def load_save():
              "upgrades": {k: int(raw.get("upgrades", {}).get(k, 0))
                           for k, _, _ in UPGRADES},
              "p_level": int(raw.get("p_level", 1)),
-             "p_xp": int(raw.get("p_xp", 0))}
+             "p_xp": int(raw.get("p_xp", 0)),
+             "perks": {k: int(raw.get("perks", {}).get(k, 0))
+                       for k, _, _ in PERKS}}
+        stg = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+        d["settings"] = {"sens": min(3.0, max(0.2, float(stg.get("sens", 1.0)))),
+                         "vol": min(1.0, max(0.0, float(stg.get("vol", 1.0)))),
+                         "shake": bool(stg.get("shake", True))}
         # здравый смысл: невозможные значения = читерский сейв, стираем
         if (d["hiscore"] < 0 or d["hiscore"] > 10_000_000 or
                 d["credits"] < 0 or d["credits"] > 1_000_000 or
                 not (1 <= d["p_level"] <= 999) or d["p_xp"] < 0 or
-                any(v < 0 or v > MAX_UPGRADE for v in d["upgrades"].values())):
+                any(v < 0 or v > MAX_UPGRADE for v in d["upgrades"].values()) or
+                any(v < 0 or v > 50 for v in d["perks"].values())):
             _wipe_save(path)
             _anticheat_wiped = True
             return default
@@ -278,7 +299,7 @@ def load_save():
 
 
 def save_save(data):
-    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP or _UI_UPDATES:
+    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET:
         return          # автотесты не трогают реальный файл сохранений
     try:
         with open(os.path.join(data_dir(), SAVE_FILE), "w", encoding="utf-8") as f:
@@ -303,6 +324,17 @@ BOSS_VARIANTS = {
     "hunter": {"speed": 1.8, "dmg": 26, "points": 1200},
     "titan":  {"speed": 0.9, "dmg": 34, "points": 1500},
 }
+
+# перки на выбор при повышении уровня (v1.4): (id, имя, описание); стакаются,
+# хранятся в сейве как мета-прогрессия
+PERKS = [
+    ("dmg",   "УРОН",      "+1 к урону выстрела"),
+    ("hp",    "ЗДОРОВЬЕ",  "+15 макс. HP и лечение 15"),
+    ("spd",   "СКОРОСТЬ",  "+8% к скорости бега"),
+    ("crit",  "КРИТ",      "+10% шанс урона x2"),
+    ("vamp",  "ВАМПИРИЗМ", "6% урона возвращается HP"),
+    ("ammo",  "БОЕЗАПАС",  "+3 патрона за пикап"),
+]
 
 
 def gen_level(level):
@@ -386,13 +418,20 @@ def gen_level(level):
         else:
             kind = "crawler"
         st = ENEMY_STATS[kind]
-        enemies.append({
+        en = {
             "kind": kind, "x": x + 0.5, "y": y + 0.5,
             "hp": st["hp"], "max_hp": st["hp"],
             "alert": False, "wt": random.uniform(0, 6),
             "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
             "shoot_t": random.uniform(1.0, 2.5), "atk_t": 0.0,
-        })
+        }
+        if level >= 12 and random.random() < 0.15:
+            # элита (v1.4): жёлтое кольцо, быстрее и крепче, двойной дроп
+            en["elite"] = True
+            en["hp"] = en["max_hp"] = int(st["hp"] * 1.5)
+            en["spd_mul"] = 1.3
+            en["dmg_mul"] = 1.25
+        enemies.append(en)
 
     # босс на каждом 10-м уровне: пока жив, портал заблокирован
     if level % 10 == 0:
@@ -622,6 +661,10 @@ def base_sprite(kind):
     elif kind == "bullet":
         pygame.draw.circle(s, RED, (24, 24), 10)
         pygame.draw.circle(s, (255, 200, 200), (24, 24), 5)
+    elif kind == "elite_ring":
+        # жёлтое кольцо элитного врага (v1.4)
+        pygame.draw.circle(s, YELLOW, (24, 24), 20, 3)
+        pygame.draw.circle(s, (255, 245, 200), (24, 24), 15, 1)
     _BASE[kind] = s
     return s
 
@@ -1059,6 +1102,11 @@ def _draw_fallback_icon(key):
         pygame.draw.line(s, W, (32, 32), (64, 32), 4)
         pygame.draw.line(s, W, (32, 48), (64, 48), 4)
         pygame.draw.line(s, W, (32, 64), (52, 64), 4)
+    elif key == "settings":
+        # три ползунка с ручками — настройки (v1.4)
+        for yy, kx in ((30, 60), (48, 36), (66, 54)):
+            pygame.draw.line(s, W, (20, yy), (76, yy), 4)
+            pygame.draw.circle(s, W, (kx, yy), 7)
     else:
         pygame.draw.circle(s, W, (48, 48), 30, 4)
     return s
@@ -1131,6 +1179,7 @@ def main():
     sound_on = [True]
     menu_sel = 0
     shop_sel = 0             # выбранная строка в меню прокачек
+    settings_sel = 0         # выбранная строка в настройках (v1.4)
     buy_fx = [0.0, -1]       # вспышка покупки: (время, номер строки)
     menu_rects = []          # области пунктов меню для кликов мыши
     shop_rects = []          # области строк прокачек для кликов мыши
@@ -1182,6 +1231,8 @@ def main():
         state = "shop"
     elif _UI_UPDATES:
         state = "updates"
+    elif _UI_SET:
+        state = "settings"
     else:
         state = "menu"
 
@@ -1220,6 +1271,12 @@ def main():
             "banner": "СОБЕРИ ЭНЕРГОЯЧЕЙКИ", "banner_t": 2.5,
             "particles": [],
             "visited": set(),
+            # v1.4: перки, рывок, статистика забега
+            "perk_offer": None, "perk_pending": False, "perk_sel": 0,
+            "crit": st.get("crit", 0.0), "vamp": st.get("vamp", 0.0),
+            "dash_t": 0.0, "dash_cd": 0.0, "dash_dx": 0.0, "dash_dy": 0.0,
+            "shots": 0, "hits": 0, "dmg_dealt": 0, "dmg_taken": 0,
+            "time": 0.0, "kills_by": {},
         }
         g.update(gen_level(level))
         return g
@@ -1238,7 +1295,7 @@ def main():
     demo_g["bullets"] = []
 
     def menu_activate(idx):
-        nonlocal state, paused, g, screen, running, shop_sel
+        nonlocal state, paused, g, screen, running, shop_sel, settings_sel
         if idx == 0:                       # начать игру
             state, paused = "play", False
             g = new_game()
@@ -1254,9 +1311,11 @@ def main():
             for s in snd.values():
                 if hasattr(s, "set_volume"):
                     s.set_volume(v)
-        elif idx == 4:                     # апдейт-лог
+        elif idx == 4:                     # настройки (v1.4)
+            state, settings_sel = "settings", 0
+        elif idx == 5:                     # апдейт-лог
             state = "updates"
-        elif idx == 5:                     # выход
+        elif idx == 6:                     # выход
             running = False
 
     def commit_credits():
@@ -1280,6 +1339,21 @@ def main():
         snd["pickup"].play()
         buy_fx[0], buy_fx[1] = 0.35, i     # вспышка-эффект на карточке
         return True
+
+    def adj_setting(i, d):
+        """Изменить настройку i на шаг d (v1.4): чувствительность / громкость / тряска."""
+        stg = data["settings"]
+        if i == 0:
+            stg["sens"] = min(3.0, max(0.2, round(stg["sens"] + 0.2 * d, 2)))
+        elif i == 1:
+            stg["vol"] = min(1.0, max(0.0, round(stg["vol"] + 0.1 * d, 2)))
+            v = stg["vol"] if sound_on[0] else 0.0
+            for s in snd.values():
+                if hasattr(s, "set_volume"):
+                    s.set_volume(v)
+        elif i == 2:
+            stg["shake"] = not stg["shake"]
+        save_save(data)
 
     def next_level():
         g["level"] += 1
@@ -1305,25 +1379,60 @@ def main():
         return 100 * lvl
 
     def add_xp(n):
-        """Начислить опыт; при повышении — авто-награды и баннер (v1.2)."""
+        """Начислить опыт; при повышении — предложение перка на выбор (v1.4)."""
         if n <= 0 or g is None:
             return
         data["p_xp"] = data.get("p_xp", 0) + n
         while data["p_xp"] >= xp_need(data.get("p_level", 1)):
             data["p_xp"] -= xp_need(data["p_level"])
             data["p_level"] = data.get("p_level", 1) + 1
-            st = player_stats(data)       # награды уже вшиты в статы
-            g["max_hp"] = st["max_hp"]
-            g["hp"] = min(float(st["max_hp"]), g["hp"] + 6)
-            g["dmg"], g["spd"], g["cool"] = st["dmg"], st["spd"], st["cool"]
-            g["banner"], g["banner_t"] = f"УРОВЕНЬ ИГРОКА {data['p_level']}!", 2.5
+            g["perk_pending"] = True
+            g["banner"], g["banner_t"] = \
+                f"УРОВЕНЬ ИГРОКА {data['p_level']}! ВЫБЕРИ ПЕРК", 2.5
             snd["pickup"].play()
             save_save(data)
+        maybe_offer_perk()
+
+    def maybe_offer_perk():
+        """Если было повышение — открыть экран выбора перка (v1.4)."""
+        nonlocal state
+        if g is None or not g.get("perk_pending") or g.get("perk_offer"):
+            return
+        g["perk_pending"] = False
+        g["perk_offer"] = random.sample(PERKS, 3)
+        g["perk_sel"] = 0
+        state = "perk"
+
+    def apply_stats():
+        """Подтянуть статы (включая перки) в текущий забег."""
+        st = player_stats(data)
+        g["max_hp"] = st["max_hp"]
+        g["hp"] = min(float(st["max_hp"]), g["hp"] + 6)
+        g["dmg"], g["spd"], g["cool"] = st["dmg"], st["spd"], st["cool"]
+        g["crit"], g["vamp"] = st["crit"], st["vamp"]
+
+    def pick_perk(i):
+        """Выбрать перк i на экране повышения (v1.4)."""
+        nonlocal state
+        if not g.get("perk_offer"):
+            return
+        pk_id = g["perk_offer"][i][0]
+        data.setdefault("perks", {})
+        data["perks"][pk_id] = data["perks"].get(pk_id, 0) + 1
+        g["perk_offer"] = None
+        apply_stats()
+        save_save(data)
+        snd["pickup"].play()
+        state = "play"
+        if data["p_xp"] >= xp_need(data["p_level"]):
+            g["perk_pending"] = True      # несколько повышений подряд
+            maybe_offer_perk()
 
     def hurtPlayer(dmg):
         if g["inv"] > 0 or state != "play":
             return
         g["hp"] -= dmg
+        g["dmg_taken"] += dmg
         g["inv"] = 0.7
         g["hurt_t"] = 0.4
         g["shake"] = 8
@@ -1345,6 +1454,7 @@ def main():
             return
         g["shoot_cool"] = g["cool"]     # задержка от скорострельности
         g["ammo"] -= 1
+        g["shots"] += 1
         g["flash_t"] = 0.06
         snd["shoot"].play()
         dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
@@ -1359,16 +1469,26 @@ def main():
             if perp < ENEMY_STATS[en["kind"]]["r"] + 0.12:
                 best, best_t = en, t
         if best:
-            best["hp"] -= g["dmg"]      # урон от прокачки
+            dmg = g["dmg"]
+            if random.random() < g.get("crit", 0.0):
+                dmg *= 2                              # крит x2 (v1.4)
+            best["hp"] -= dmg                        # урон от прокачки
+            g["hits"] += 1
+            g["dmg_dealt"] += dmg
+            if g.get("vamp", 0.0) > 0:
+                g["hp"] = min(float(g["max_hp"]), g["hp"] + dmg * g["vamp"])
             snd["hit"].play()
             spawn_sparks(best["x"], best["y"], WHITE)
             if best["hp"] <= 0:
                 st = ENEMY_STATS[best["kind"]]
                 g["enemies"].remove(best)
                 g["kills"] += 1
+                g["kills_by"][best["kind"]] = \
+                    g["kills_by"].get(best["kind"], 0) + 1
                 g["score"] += st["points"]
-                g["credits"] += st["points"] // 10   # кредиты за убийство
-                add_xp(st.get("xp", 0))              # опыт за убийство (v1.2)
+                mult = 2 if best.get("elite") else 1     # элиты: двойной дроп
+                g["credits"] += st["points"] // 10 * mult
+                add_xp(st.get("xp", 0) * mult)           # опыт за убийство
                 snd["kill"].play()
                 spawn_sparks(best["x"], best["y"], MAGENTA, 20)
                 if best["kind"] == "splitter":
@@ -1449,6 +1569,17 @@ def main():
         t = frame / FPS
         buy_fx[0] = max(0.0, buy_fx[0] - dt)   # затухание вспышки покупки
 
+        # автотест перков (v1.4) — работает в любом состоянии
+        if _TEST and os.environ.get("NEON_XP_TEST") == "1":
+            if frame == 30:
+                add_xp(1000)          # гарантированные повышения -> экран перка
+            elif 45 <= frame <= 58 and state == "perk":
+                pick_perk(0)          # автотест выбирает первый перк
+            elif frame == 60:
+                print(f"XP_CHECK: p_level={data['p_level']} p_xp={data['p_xp']} "
+                      f"max_hp={g['max_hp']} dmg={g['dmg']} "
+                      f"perks={data.get('perks')} state={state}")
+
         # в бою курсор скрыт — двигается только камера
         if state == "play" and not paused:
             pygame.mouse.set_visible(False)
@@ -1479,11 +1610,31 @@ def main():
                     state, paused = "menu", False
                 if e.key == pygame.K_m and state == "shop":
                     state = "menu"
+                # рывок (v1.4): Shift, перезарядка 2 с
+                if state == "play" and not paused and \
+                        e.key in (pygame.K_LSHIFT, pygame.K_RSHIFT) and \
+                        g.get("dash_cd", 1.0) <= 0.0:
+                    ks = pygame.key.get_pressed()
+                    kx = ky = 0.0
+                    dx3, dy3 = math.cos(g["ang"]), math.sin(g["ang"])
+                    if ks[pygame.K_w] or ks[pygame.K_UP]:
+                        kx += dx3; ky += dy3
+                    if ks[pygame.K_s] or ks[pygame.K_DOWN]:
+                        kx -= dx3; ky -= dy3
+                    if ks[pygame.K_a]:
+                        kx += dy3; ky -= dx3
+                    if ks[pygame.K_d]:
+                        kx -= dy3; ky += dx3
+                    if not (kx or ky):
+                        kx, ky = dx3, dy3
+                    nrm = math.hypot(kx, ky) or 1.0
+                    g["dash_dx"], g["dash_dy"] = kx / nrm, ky / nrm
+                    g["dash_t"], g["dash_cd"] = 0.16, 2.0
                 if state == "menu":
                     if e.key in (pygame.K_UP, pygame.K_w):
-                        menu_sel = (menu_sel - 1) % 6
+                        menu_sel = (menu_sel - 1) % 7
                     elif e.key in (pygame.K_DOWN, pygame.K_s):
-                        menu_sel = (menu_sel + 1) % 6
+                        menu_sel = (menu_sel + 1) % 7
                     elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
                         menu_activate(menu_sel)
                 elif state == "shop":
@@ -1493,6 +1644,26 @@ def main():
                         shop_sel = (shop_sel + 1) % len(UPGRADES)
                     elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
                         buy_upgrade(shop_sel)
+                elif state == "perk":          # экран выбора перка (v1.4)
+                    if e.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                        pick_perk(int(e.key) - pygame.K_1)
+                    elif e.key in (pygame.K_LEFT, pygame.K_a):
+                        g["perk_sel"] = (g["perk_sel"] - 1) % 3
+                    elif e.key in (pygame.K_RIGHT, pygame.K_d):
+                        g["perk_sel"] = (g["perk_sel"] + 1) % 3
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        pick_perk(g["perk_sel"])
+                elif state == "settings":      # настройки (v1.4)
+                    if e.key in (pygame.K_UP, pygame.K_w):
+                        settings_sel = (settings_sel - 1) % 4
+                    elif e.key in (pygame.K_DOWN, pygame.K_s):
+                        settings_sel = (settings_sel + 1) % 4
+                    elif e.key in (pygame.K_LEFT, pygame.K_a):
+                        adj_setting(settings_sel, -1)
+                    elif e.key in (pygame.K_RIGHT, pygame.K_d):
+                        adj_setting(settings_sel, +1)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        state = "menu"
                 if e.key == pygame.K_r and state in ("play", "over"):
                     state, paused = "play", False
                     g = new_game()
@@ -1548,11 +1719,7 @@ def main():
                     g["py"] = ny3
                 g["walk_t"] += dt                     # имитация ходьбы идёт всегда
                 g["sway"] = min(1.0, g["sway"] + dt * 4)
-                if _TEST and os.environ.get("NEON_XP_TEST") == "1" and frame == 30:
-                    add_xp(350)   # 350 XP: уровень 1→2 (100), 2→3 (200)
-                if _TEST and os.environ.get("NEON_XP_TEST") == "1" and frame == 60:
-                    print(f"XP_CHECK: p_level={data['p_level']} p_xp={data['p_xp']} "
-                          f"max_hp={g['max_hp']} dmg={g['dmg']}")
+
                 if frame == 40:  # враг по курсу — проверим видимость и убийство
                     # ищем свободную точку ВРУГУГ раз: игрок мог завернуть
                     # к стене, и тогда по текущему курсу врага не поставить
@@ -1626,7 +1793,7 @@ def main():
                     g["ang"] -= 2.6 * dt
                 if keys[pygame.K_RIGHT]:
                     g["ang"] += 2.6 * dt
-                g["ang"] += mrx * 0.0026          # поворот мышью
+                g["ang"] += mrx * 0.0026 * data.get("settings", {}).get("sens", 1.0)
                 # движение со скольжением вдоль стен
                 nx, ny = g["px"] + mx * dt, g["py"] + my * dt
                 if walkable(g["grid"], nx, g["py"]):
@@ -1654,6 +1821,16 @@ def main():
             plane_x, plane_y = -dy * FOV_PLANE, dx * FOV_PLANE
 
             # ----- таймеры -----
+            g["time"] += dt
+            g["dash_cd"] = max(0.0, g.get("dash_cd", 0.0) - dt)
+            if g.get("dash_t", 0.0) > 0:            # рывок (v1.4)
+                g["dash_t"] -= dt
+                nx = g["px"] + g["dash_dx"] * 9.0 * dt
+                ny = g["py"] + g["dash_dy"] * 9.0 * dt
+                if walkable(g["grid"], nx, g["py"]):
+                    g["px"] = nx
+                if walkable(g["grid"], g["px"], ny):
+                    g["py"] = ny
             g["shoot_cool"] = max(0.0, g["shoot_cool"] - dt)
             g["flash_t"] = max(0.0, g["flash_t"] - dt)
             g["hurt_t"] = max(0.0, g["hurt_t"] - dt)
@@ -1674,7 +1851,7 @@ def main():
                 if en["alert"]:
                     tx = (g["px"] - ex) / (d or 1)
                     ty = (g["py"] - ey) / (d or 1)
-                    sp = st["speed"]
+                    sp = st["speed"] * en.get("spd_mul", 1.0)
                     btype = en.get("btype", "guardian")
                     if en.get("dash", 0.0) > 0:          # рывок охотника
                         en["dash"] -= dt
@@ -1696,7 +1873,7 @@ def main():
                         # камикадзе взрывается при контакте
                         if d < 0.7:
                             en["dead"] = True
-                            hurtPlayer(st["dmg"])
+                            hurtPlayer(st["dmg"] * en.get("dmg_mul", 1.0))
                             spawn_sparks(ex, ey, (255, 150, 40), 24)
                             g["shake"] = 8.0
                             snd["hit"].play()
@@ -1705,10 +1882,12 @@ def main():
                         if en["shoot_t"] <= 0 and d < 10:
                             if en["kind"] == "shooter":
                                 en["shoot_t"] = random.uniform(1.8, 2.6)
-                                sp2, dmg = 3.6, st["dmg"]
+                                sp2 = 3.6
+                                dmg = st["dmg"] * en.get("dmg_mul", 1.0)
                             elif en["kind"] == "sniper":
                                 en["shoot_t"] = random.uniform(2.5, 3.5)
-                                sp2, dmg = 6.0, st["dmg"]   # быстрый выстрел
+                                sp2 = 6.0                     # быстрый выстрел
+                                dmg = st["dmg"] * en.get("dmg_mul", 1.0)
                             elif btype == "hunter":
                                 en["shoot_t"] = random.uniform(1.2, 1.7)
                                 base = math.atan2(ty, tx)
@@ -1741,7 +1920,7 @@ def main():
                         en["atk_t"] -= dt
                         if d < 0.62 and en["atk_t"] <= 0:
                             en["atk_t"] = 0.9
-                            hurtPlayer(st["dmg"])
+                            hurtPlayer(st["dmg"] * en.get("dmg_mul", 1.0))
                 else:
                     en["wt"] -= dt
                     if en["wt"] <= 0:
@@ -1805,7 +1984,7 @@ def main():
                         g["hp"] = min(float(g["max_hp"]), g["hp"] + 20)
                         snd["pickup"].play()
                     elif it["kind"] == "ammo":
-                        g["ammo"] += 6
+                        g["ammo"] += 6 + 3 * data.get("perks", {}).get("ammo", 0)
                         snd["pickup"].play()
 
             # ----- портал -----
@@ -1920,6 +2099,8 @@ def main():
                 spr_kind = "boss_" + en.get("btype", "guardian")
             sprites.append((en["x"], en["y"], spr_kind,
                             1.7 if en["kind"] == "boss" else 1.0, 0.0))
+            if en.get("elite"):
+                sprites.append((en["x"], en["y"], "elite_ring", 1.25, 0.0))
         for it in rg["cells"]:
             sprites.append((it["x"], it["y"], it["kind"], 0.7,
                             math.sin(it["bob"] * 3) * 3))
@@ -1986,8 +2167,11 @@ def main():
         # ----- апскейл + тряска -----
         # сглаженный апскейл: картинка без рваных пикселей (запрос v1.3)
         big = pygame.transform.smoothscale(world, (W, H))
-        shx = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
-        shy = random.uniform(-rg["shake"], rg["shake"]) if rg["shake"] > 0.5 else 0
+        k_sh = 1.0 if data.get("settings", {}).get("shake", True) else 0.0
+        shx = random.uniform(-rg["shake"], rg["shake"]) * k_sh \
+            if rg["shake"] > 0.5 else 0
+        shy = random.uniform(-rg["shake"], rg["shake"]) * k_sh \
+            if rg["shake"] > 0.5 else 0
         view.fill(BG)
         view.blit(big, (shx, shy))
 
@@ -2042,7 +2226,9 @@ def main():
                     exm = int((en["x"] - g["px"] + rad) * cell_px)
                     eym = int((en["y"] - g["py"] + rad) * cell_px)
                     pygame.draw.circle(mpanel, (255, 90, 90, 90), (exm, eym), 4)
-                    pygame.draw.circle(mpanel, RED, (exm, eym), 2)
+                    pygame.draw.circle(mpanel,
+                                       YELLOW if en.get("elite") else RED,
+                                       (exm, eym), 2)
             for it in g["cells"]:
                 if it["kind"] == "cell":
                     pygame.draw.circle(mpanel, CYAN,
@@ -2174,6 +2360,11 @@ def main():
                 draw_icon(view, "ammo", W - 190, H - 34)
             num = font_num.render(str(g["ammo"]), True, ac)
             view.blit(num, num.get_rect(midleft=(W - 158, H - 32)))
+            # индикатор рывка (v1.4)
+            dc = g.get("dash_cd", 0.0)
+            dtx = font_sml.render("РЫВОК: " + ("готов" if dc <= 0 else f"{dc:.1f}с"),
+                                  True, CYAN if dc <= 0 else DIM)
+            view.blit(dtx, dtx.get_rect(topright=(W - 26, H - 92)))
 
             # версия игры (под миникартой)
             ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
@@ -2204,6 +2395,7 @@ def main():
                       "ПРОКАЧКА",
                       f"ПОЛНЫЙ ЭКРАН: {'ВКЛ' if fs_on[0] else 'ВЫКЛ'}",
                       f"ЗВУК: {'ВКЛ' if sound_on[0] else 'ВЫКЛ'}",
+                      "НАСТРОЙКИ",
                       "ОБНОВЛЕНИЯ",
                       "ВЫХОД"]
             ui = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -2233,7 +2425,7 @@ def main():
                 ic = ("btn_play", "btn_upgrade",
                       "fs_on" if fs_on[0] else "fs_off",
                       "snd_on" if sound_on[0] else "snd_off",
-                      "updates", "btn_exit")[i]
+                      "settings", "updates", "btn_exit")[i]
                 draw_uicon(ui, ic, x + pw - 30, y + ph // 2, 30,
                            None if _icon_color_ok(ic) else
                            (CYAN if sel else (120, 126, 155)))
@@ -2278,6 +2470,58 @@ def main():
                 y += 8
             tip = font_sml.render("ESC / M — назад в меню", True, DIM)
             view.blit(tip, tip.get_rect(center=(W // 2, H - 22)))
+
+        elif state == "perk":
+            # экран выбора перка при повышении (v1.4)
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 190))
+            view.blit(ov, (0, 0))
+            title = neon_text(font_mid, "ВЫБЕРИ ПЕРК", CYAN, MAGENTA)
+            view.blit(title, title.get_rect(center=(W // 2, 100)))
+            sub = font_sml.render(
+                f"уровень игрока {data['p_level']} — один из трёх: "
+                "1 / 2 / 3 или стрелки + Enter", True, DIM)
+            view.blit(sub, sub.get_rect(center=(W // 2, 140)))
+            for i, (pid, pname, pdesc) in enumerate(g["perk_offer"]):
+                cx0 = 110 + i * 260
+                sel = (i == g["perk_sel"])
+                draw_panel(view, cx0, 190, 230, 220,
+                           fill=(12, 18, 38, 230) if sel else (8, 10, 22, 200),
+                           border=CYAN if sel else (58, 64, 96))
+                nm = font_mid.render(pname, True, CYAN if sel else WHITE)
+                view.blit(nm, nm.get_rect(center=(cx0 + 115, 245)))
+                ds = font_sml.render(pdesc, True, (175, 180, 205))
+                view.blit(ds, ds.get_rect(center=(cx0 + 115, 290)))
+                kb = font_mid.render(f"[{i + 1}]", True, YELLOW)
+                view.blit(kb, kb.get_rect(center=(cx0 + 115, 350)))
+            tip = font_sml.render("A/D — выбрать, Enter / 1-3 — подтвердить",
+                                  True, DIM)
+            view.blit(tip, tip.get_rect(center=(W // 2, H - 40)))
+
+        elif state == "settings":
+            # экран настроек (v1.4)
+            ov = pygame.Surface((W, H), pygame.SRCALPHA)
+            ov.fill((4, 4, 14, 200))
+            view.blit(ov, (0, 0))
+            title = neon_text(font_mid, "НАСТРОЙКИ", CYAN, PURPLE)
+            view.blit(title, title.get_rect(center=(W // 2, 90)))
+            rows = [
+                f"ЧУВСТВИТЕЛЬНОСТЬ МЫШИ: {data['settings']['sens']:.1f}x  (A/D)",
+                f"ГРОМКОСТЬ: {int(data['settings']['vol'] * 100)}%  (A/D)",
+                f"ТРЯСКА ЭКРАНА: {'ВКЛ' if data['settings']['shake'] else 'ВЫКЛ'}  (A/D)",
+                "НАЗАД В МЕНЮ (Enter)",
+            ]
+            for i, ln in enumerate(rows):
+                sel = (i == settings_sel)
+                y0 = 170 + i * 74
+                draw_panel(view, (W - 620) // 2, y0, 620, 56,
+                           fill=(12, 18, 38, 230) if sel else (8, 10, 22, 200),
+                           border=CYAN if sel else (58, 64, 96))
+                txt = font_mid.render(ln, True, WHITE if sel else (150, 156, 185))
+                view.blit(txt, txt.get_rect(center=(W // 2, y0 + 28)))
+            tip = font_sml.render("W/S — строка, A/D — значение, Enter — назад",
+                                  True, DIM)
+            view.blit(tip, tip.get_rect(center=(W // 2, H - 40)))
 
         elif state == "shop":
             ov = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -2389,6 +2633,13 @@ def main():
             t2 = font_sml.render(f"Убийств: {g['kills']}    Уровень: {g['level']}",
                                  True, (175, 180, 205))
             view.blit(t2, t2.get_rect(center=(W // 2, 274)))
+            # статистика забега (v1.4)
+            acc = int(100 * g["hits"] / g["shots"]) if g["shots"] else 0
+            t2 = font_sml.render(
+                f"Время {int(g['time'] // 60)}:{int(g['time'] % 60):02d}    "
+                f"Точность {acc}%    Урон {int(g['dmg_dealt'])}    "
+                f"Получено {int(g['dmg_taken'])}", True, (140, 146, 175))
+            view.blit(t2, t2.get_rect(center=(W // 2, 392)))
             draw_coin(view, W // 2 - 78, 312, 7)
             t2 = font_mid.render(f"Кредиты:  {data['credits']}", True, YELLOW)
             view.blit(t2, t2.get_rect(midleft=(W // 2 - 62, 312)))
@@ -2406,7 +2657,7 @@ def main():
 
         if _SHOT and frame in (30, 90):
             pygame.image.save(view, f"neon_shot_{frame}.png")
-        if (_UI_SHOT or _UI_SHOP or _UI_UPDATES) and frame in (40, 85):
+        if (_UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET) and frame in (40, 85):
             pygame.image.save(view, f"neon_ui_{state}_{frame}.png")
 
         # ----- масштабируем логическую сцену на экран (с чёрными полями) -----
