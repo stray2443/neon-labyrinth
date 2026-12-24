@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NEON LABIRINT — v1.3
+NEON LABIRINT — v1.4
 3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
@@ -25,7 +25,7 @@ NEON LABIRINT — v1.3
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.3.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.4.py
 """
 
 import os
@@ -44,7 +44,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.3"             # версия игры
+VERSION = "1.4"             # версия игры
 SW, SH = 480, 300          # внутреннее разрешение (v1.3: вдвое выше — менее «пиксельно»)
 SCALE = 2                  # 480*2 x 300*2 = 960x600
 W, H = SW * SCALE, SH * SCALE
