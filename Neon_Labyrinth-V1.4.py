@@ -289,7 +289,7 @@ def load_save():
                 d["credits"] < 0 or d["credits"] > 1_000_000 or
                 not (1 <= d["p_level"] <= 999) or d["p_xp"] < 0 or
                 any(v < 0 or v > MAX_UPGRADE for v in d["upgrades"].values()) or
-                any(v < 0 or v > 50 for v in d["perks"].values())):
+                any(v < 0 or v > 999 for v in d["perks"].values())):
             _wipe_save(path)
             _anticheat_wiped = True
             return default
@@ -1599,9 +1599,9 @@ def main():
                 if e.key == pygame.K_ESCAPE:
                     if state == "play":
                         paused = not paused
-                    elif state in ("over", "shop", "updates"):
+                    elif state in ("over", "shop", "updates", "settings"):
                         state = "menu"
-                if e.key == pygame.K_m and state == "updates":
+                if e.key == pygame.K_m and state in ("updates", "settings"):
                     state = "menu"
                 if e.key == pygame.K_p and state == "play":
                     paused = not paused
