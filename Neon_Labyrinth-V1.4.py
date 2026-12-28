@@ -677,6 +677,54 @@ def base_sprite(kind):
     elif kind == "bullet":
         pygame.draw.circle(s, RED, (24, 24), 10)
         pygame.draw.circle(s, (255, 200, 200), (24, 24), 5)
+    elif kind == "shielder":
+        pts = [(24 + math.cos(a) * 14, 24 + math.sin(a) * 14)
+               for a in [i * math.pi / 3 for i in range(6)]]
+        pygame.draw.polygon(s, (150, 40, 40), pts)
+        pygame.draw.polygon(s, (255, 120, 90), pts, 2)
+        pygame.draw.arc(s, CYAN, (26, 6, 36, 36), -0.9, 0.9, 4)
+    elif kind == "phantom":
+        pygame.draw.circle(s, (140, 190, 230), (24, 24), 12)
+        pygame.draw.circle(s, (220, 240, 255), (24, 24), 12, 2)
+        pygame.draw.circle(s, (10, 14, 30), (20, 22), 3)
+        pygame.draw.circle(s, (10, 14, 30), (28, 22), 3)
+    elif kind == "spitter":
+        pygame.draw.circle(s, (90, 160, 60), (24, 26), 12)
+        pygame.draw.polygon(s, (170, 255, 120),
+                            [(24, 10), (30, 20), (18, 20)])
+        pygame.draw.circle(s, (220, 255, 160), (24, 30), 4)
+    elif kind == "boss_mirage":
+        pts = [(24, 6), (42, 24), (24, 42), (6, 24)]
+        pygame.draw.polygon(s, (110, 60, 190), pts)
+        pygame.draw.polygon(s, (200, 140, 255), pts, 2)
+        pygame.draw.circle(s, YELLOW, (24, 22), 4)
+        pygame.draw.circle(s, WHITE, (24, 22), 2)
+    elif kind == "mirage_clone":
+        pts = [(24, 6), (42, 24), (24, 42), (6, 24)]
+        pygame.draw.polygon(s, (60, 34, 100), pts)
+        pygame.draw.polygon(s, (120, 80, 160), pts, 2)
+    elif kind == "mine":
+        pygame.draw.circle(s, (120, 30, 30), (24, 24), 10)
+        pygame.draw.circle(s, RED, (24, 24), 10, 3)
+        for a in range(8):
+            ang = a * math.pi / 4
+            pygame.draw.line(s, (255, 120, 90),
+                             (24 + math.cos(ang) * 10, 24 + math.sin(ang) * 10),
+                             (24 + math.cos(ang) * 15, 24 + math.sin(ang) * 15), 2)
+    elif kind == "puddle":
+        pygame.draw.ellipse(s, (60, 140, 40), (8, 18, 32, 14))
+        pygame.draw.ellipse(s, (140, 220, 90), (12, 21, 24, 8), 2)
+    elif kind == "acid":
+        pygame.draw.circle(s, (140, 220, 90), (24, 24), 8)
+    elif kind == "rail":
+        pygame.draw.rect(s, CYAN, (20, 10, 8, 28), border_radius=3)
+        pygame.draw.circle(s, WHITE, (24, 12), 4)
+    elif kind == "terminal":
+        pygame.draw.rect(s, (20, 40, 30), (14, 10, 20, 28), border_radius=3)
+        pygame.draw.rect(s, GREEN, (17, 13, 14, 14))
+        pygame.draw.rect(s, (60, 120, 80), (14, 10, 20, 28), 2, border_radius=3)
+    elif kind == "decal":
+        pygame.draw.ellipse(s, (40, 12, 24), (10, 20, 28, 10))
     elif kind == "elite_ring":
         # жёлтое кольцо элитного врага (v1.4)
         pygame.draw.circle(s, YELLOW, (24, 24), 20, 3)
@@ -1293,6 +1341,11 @@ def main():
             "dash_t": 0.0, "dash_cd": 0.0, "dash_dx": 0.0, "dash_dy": 0.0,
             "shots": 0, "hits": 0, "dmg_dealt": 0, "dmg_taken": 0,
             "time": 0.0, "kills_by": {},
+            # v1.5: рельса, мины, перезарядка, лужи, декали, события
+            "rail": 2, "rail_cd": 0.0, "charging": 0.0, "rail_fx": 0.0,
+            "mines": min(3, data.get("upgrades", {}).get("mines", 0)),
+            "mine_list": [], "puddles": [], "decals": [],
+            "mag": 8, "reloading": 0.0, "event": None, "lore_t": 0.0,
         }
         g.update(gen_level(level))
         return g
@@ -1465,9 +1518,57 @@ def main():
         commit_credits()
         save_save(data)
 
+    def fire_rail():
+        """рельсотрон (v1.5): заряд 0.6 с, потом пробивающий луч."""
+        if g["rail_cd"] > 0 or g["rail"] <= 0 or g.get("charging", 0) > 0:
+            return
+        g["charging"] = 0.6
+
+    def do_rail():
+        g["rail"] -= 1
+        g["rail_cd"] = 1.5
+        g["rail_fx"] = 0.18
+        dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
+        wall_d = cast_dist(g["grid"], g["px"], g["py"], dx, dy)
+        for en in g["enemies"]:
+            if en["kind"] == "mirage_clone":
+                continue
+            rx, ry = en["x"] - g["px"], en["y"] - g["py"]
+            t = rx * dx + ry * dy
+            if t <= 0.1 or t >= wall_d:
+                continue
+            if math.hypot(rx - t * dx, ry - t * dy) < \
+                    ENEMY_STATS[en["kind"]]["r"] + 0.2:
+                en["hp"] -= 3
+                g["hits"] += 1
+                g["dmg_dealt"] += 3
+                spawn_sparks(en["x"], en["y"], CYAN, 14)
+                if en["hp"] <= 0:
+                    g["enemies"].remove(en)
+                    g["kills"] += 1
+                    st = ENEMY_STATS[en["kind"]]
+                    g["score"] += st["points"]
+                    g["credits"] += st["points"] // 10
+                    snd["kill"].play()
+
+    def place_mine():
+        """мина (v1.5): клавиша E, срабатывает на шаге врага."""
+        if g["mines"] > 0:
+            g["mines"] -= 1
+            g["mine_list"].append({"x": g["px"], "y": g["py"]})
+            snd["pickup"].play()
+
     def shoot():
         if g["shoot_cool"] > 0 or g["ammo"] <= 0:
             return
+        if data.get("settings", {}).get("reload"):
+            if g.get("reloading", 0) > 0:
+                return
+            if g.get("mag", 8) <= 0:
+                g["reloading"] = 1.0
+                g["banner"], g["banner_t"] = "ПЕРЕЗАРЯДКА", 1.0
+                return
+            g["mag"] -= 1
         g["shoot_cool"] = g["cool"]     # задержка от скорострельности
         g["ammo"] -= 1
         g["shots"] += 1
@@ -1479,12 +1580,16 @@ def main():
         for en in g["enemies"]:
             rx, ry = en["x"] - g["px"], en["y"] - g["py"]
             t = rx * dx + ry * dy               # проекция на луч
-            if t <= 0.1 or t >= best_t:
+            if t <= 0.1 or t >= best_t or en.get("phased"):
                 continue
             perp = math.hypot(rx - t * dx, ry - t * dy)
             if perp < ENEMY_STATS[en["kind"]]["r"] + 0.12:
                 best, best_t = en, t
-        if best:
+        if best and best.get("shield", 0) > 0:
+            best["shield"] -= 1                  # щит гасит выстрел
+            snd["hit"].play()
+            spawn_sparks(best["x"], best["y"], CYAN, 10)
+        elif best:
             dmg = g["dmg"]
             if random.random() < g.get("crit", 0.0):
                 dmg *= 2                              # крит x2 (v1.4)
@@ -1498,6 +1603,12 @@ def main():
             if best["hp"] <= 0:
                 st = ENEMY_STATS[best["kind"]]
                 g["enemies"].remove(best)
+                g["decals"].append({"x": best["x"], "y": best["y"],
+                                    "c": (60, 20, 40)})
+                g["decals"] = g["decals"][-50:]
+                if best["kind"] == "mirage_clone":
+                    g["score"] += st["points"]
+                    return
                 g["kills"] += 1
                 g["kills_by"][best["kind"]] = \
                     g["kills_by"].get(best["kind"], 0) + 1
@@ -1530,6 +1641,12 @@ def main():
                                        "kind": "health", "bob": 0.0})
                     g["cells"].append({"x": best["x"] + 0.25, "y": best["y"],
                                        "kind": "ammo", "bob": 0.0})
+                    if random.random() < 0.3:
+                        g["cells"].append({"x": best["x"], "y": best["y"] + 0.25,
+                                           "kind": "rail", "bob": 0.0})
+                if best.get("elite") and random.random() < 0.2:
+                    g["cells"].append({"x": best["x"] + 0.2, "y": best["y"],
+                                       "kind": "rail", "bob": 0.0})
                     g["banner"], g["banner_t"] = "БОСС ПОВЕРЖЕН!", 3.0
                     g["shake"] = 10.0
 
@@ -1646,6 +1763,11 @@ def main():
                     nrm = math.hypot(kx, ky) or 1.0
                     g["dash_dx"], g["dash_dy"] = kx / nrm, ky / nrm
                     g["dash_t"], g["dash_cd"] = 0.16, 2.0
+                if state == "play" and not paused:
+                    if e.key == pygame.K_q:
+                        fire_rail()
+                    elif e.key == pygame.K_e:
+                        place_mine()
                 if state == "menu":
                     if e.key in (pygame.K_UP, pygame.K_w):
                         menu_sel = (menu_sel - 1) % 7
@@ -1847,6 +1969,18 @@ def main():
                     g["px"] = nx
                 if walkable(g["grid"], g["px"], ny):
                     g["py"] = ny
+            if g.get("reloading", 0) > 0:
+                g["reloading"] -= dt
+                if g["reloading"] <= 0:
+                    g["reloading"] = 0.0
+                    g["mag"] = 8
+            if g.get("rail_cd", 0) > 0:
+                g["rail_cd"] -= dt
+            if g.get("charging", 0) > 0:
+                g["charging"] -= dt
+                if g["charging"] <= 0:
+                    g["charging"] = 0.0
+                    do_rail()
             g["shoot_cool"] = max(0.0, g["shoot_cool"] - dt)
             g["flash_t"] = max(0.0, g["flash_t"] - dt)
             g["hurt_t"] = max(0.0, g["hurt_t"] - dt)
@@ -1860,6 +1994,16 @@ def main():
                 if en["kind"] == "boss":
                     st = dict(st, **BOSS_VARIANTS.get(en.get("btype", "guardian"),
                                                       {}))
+                if en["kind"] == "mirage_clone":
+                    en["life"] -= dt
+                    if en["life"] <= 0:
+                        en["dead"] = True
+                    continue
+                if en["kind"] == "boss" and en["hp"] <= en["max_hp"] * 0.5 \
+                        and not en.get("ph2"):
+                    en["ph2"] = True
+                    g["banner"], g["banner_t"] = "БОСС: ФАЗА 2!", 2.5
+                    g["shake"] = 8.0
                 ex, ey = en["x"], en["y"]
                 d = math.hypot(g["px"] - ex, g["py"] - ey)
                 if d < 11 and los(grid, ex, ey, g["px"], g["py"]):
@@ -1872,18 +2016,39 @@ def main():
                     if en.get("dash", 0.0) > 0:          # рывок охотника
                         en["dash"] -= dt
                         sp *= 2.4
-                    elif btype == "hunter" and en["kind"] == "boss":
+                    elif en["kind"] == "boss" and \
+                            (btype == "hunter" or
+                             (btype == "guardian" and en.get("ph2"))):
                         en["dash_t"] -= dt
                         if en["dash_t"] <= 0 and 1.0 < d < 9:
                             en["dash_t"], en["dash"] = 2.2, 0.45
                             sp *= 2.4
                     if en["kind"] == "sniper" and d < 4.5:
                         tx, ty = -tx, -ty            # снайпер держит дистанцию
+                    if en["kind"] == "phantom":
+                        en["ph_t"] -= dt
+                        if en["ph_t"] <= 0:
+                            en["phased"] = not en.get("phased", False)
+                            en["ph_t"] = 1.2 if en["phased"] else \
+                                random.uniform(2.2, 3.2)
+                    if en["kind"] == "spitter":
+                        if d < 4.0:
+                            tx, ty = -tx, -ty        # держит дистанцию
+                        en["shoot_t"] -= dt
+                        if en["shoot_t"] <= 0 and 3.0 < d < 9:
+                            en["shoot_t"] = random.uniform(2.2, 3.2)
+                            g.setdefault("bullets", []).append(
+                                {"x": ex, "y": ey, "vx": tx * 3.0,
+                                 "vy": ty * 3.0,
+                                 "dmg": st["dmg"], "acid": True, "life": 0.9})
+                            snd["eshoot"].play()
                     if d > 0.55:
                         nx2, ny2 = ex + tx * sp * dt, ey + ty * sp * dt
-                        if walkable(grid, nx2, ey, st["r"]):
+                        if en.get("phased"):
+                            en["x"], en["y"] = nx2, ny2   # сквозь стены
+                        elif walkable(grid, nx2, ey, st["r"]):
                             en["x"] = nx2
-                        if walkable(grid, en["x"], ny2, st["r"]):
+                        elif walkable(grid, en["x"], ny2, st["r"]):
                             en["y"] = ny2
                     if en["kind"] == "kamikaze":
                         # камикадзе взрывается при контакте
@@ -1907,7 +2072,10 @@ def main():
                             elif btype == "hunter":
                                 en["shoot_t"] = random.uniform(1.2, 1.7)
                                 base = math.atan2(ty, tx)
-                                for off in (-0.28, 0.0, 0.28):
+                                offs = (-0.28, 0.0, 0.28)
+                                if en.get("ph2"):
+                                    offs = (-0.56, -0.28, 0.0, 0.28, 0.56)
+                                for off in offs:
                                     a = base + off
                                     g.setdefault("bullets", []).append(
                                         {"x": ex, "y": ey, "vx": math.cos(a) * 4.6,
@@ -1916,12 +2084,34 @@ def main():
                                 continue
                             elif btype == "titan":
                                 en["shoot_t"] = 2.2
-                                for i in range(8):
+                                for i in range(12 if en.get("ph2") else 8):
                                     a = i * math.pi / 4 + en.get("spin", 0.0)
                                     g.setdefault("bullets", []).append(
                                         {"x": ex, "y": ey, "vx": math.cos(a) * 3.2,
                                          "vy": math.sin(a) * 3.2, "dmg": 14})
                                 en["spin"] = (en.get("spin", 0.0) + 0.35) % (2 * math.pi)
+                                snd["eshoot"].play()
+                                continue
+                            elif btype == "mirage":
+                                en["shoot_t"] = random.uniform(2.5, 3.5)
+                                for _ in range(40):
+                                    a = random.uniform(0, 2 * math.pi)
+                                    rr = random.uniform(2.5, 5.0)
+                                    tx2 = g["px"] + math.cos(a) * rr
+                                    ty2 = g["py"] + math.sin(a) * rr
+                                    if walkable(grid, tx2, ty2, st["r"]):
+                                        en["x"], en["y"] = tx2, ty2
+                                        break
+                                for k in range(3):
+                                    a = random.uniform(0, 2 * math.pi)
+                                    g["enemies"].append({
+                                        "kind": "mirage_clone", "btype": "mirage",
+                                        "x": en["x"] + math.cos(a) * 0.8,
+                                        "y": en["y"] + math.sin(a) * 0.8,
+                                        "hp": 1, "max_hp": 1, "alert": True,
+                                        "wt": 0.0, "wdx": 0.0, "wdy": 0.0,
+                                        "shoot_t": 99.0, "atk_t": 0.0,
+                                        "life": 2.0})
                                 snd["eshoot"].play()
                                 continue
                             else:
@@ -1931,7 +2121,8 @@ def main():
                                 {"x": ex, "y": ey, "vx": tx * sp2, "vy": ty * sp2,
                                  "dmg": dmg})
                             snd["eshoot"].play()
-                    if en["kind"] not in ("shooter", "sniper", "kamikaze"):
+                    if en["kind"] not in ("shooter", "sniper", "kamikaze",
+                                          "spitter"):
                         # ближний бой: ползуны, брюты и боссы
                         en["atk_t"] -= dt
                         if d < 0.62 and en["atk_t"] <= 0:
@@ -1962,14 +2153,45 @@ def main():
                 b["x"] += b["vx"] * dt
                 b["y"] += b["vy"] * dt
                 bx, by = int(b["x"]), int(b["y"])
-                if not (0 <= by < len(grid) and 0 <= bx < len(grid[0])) \
-                        or grid[by][bx] == 1:
+                hit_wall = not (0 <= by < len(grid) and 0 <= bx < len(grid[0])) \
+                    or grid[by][bx] == 1
+                if b.get("acid"):
+                    b["life"] -= dt
+                    if hit_wall or b["life"] <= 0:
+                        b["dead"] = True
+                        g.setdefault("puddles", []).append(
+                            {"x": b["x"], "y": b["y"], "t": 4.0})
+                    continue
+                if hit_wall:
                     b["dead"] = True
                     continue
                 if math.hypot(b["x"] - g["px"], b["y"] - g["py"]) < 0.35:
                     b["dead"] = True
                     hurtPlayer(b.get("dmg", ENEMY_STATS["shooter"]["dmg"]))
             g["bullets"] = [b for b in g.get("bullets", []) if not b.get("dead")]
+
+            for p in g.get("puddles", []):
+                p["t"] -= dt
+                if p["t"] > 0 and \
+                        math.hypot(p["x"] - g["px"], p["y"] - g["py"]) < 0.5:
+                    hurtPlayer(10)
+            g["puddles"] = [p for p in g.get("puddles", []) if p["t"] > 0]
+
+            for m in g.get("mine_list", []):
+                boom = any(math.hypot(en["x"] - m["x"], en["y"] - m["y"]) < 0.45
+                           for en in g["enemies"])
+                if boom:
+                    m["dead"] = True
+                    spawn_sparks(m["x"], m["y"], ORANGE, 24)
+                    g["shake"] = 6.0
+                    snd["hit"].play()
+                    for en in g["enemies"]:
+                        if math.hypot(en["x"] - m["x"],
+                                      en["y"] - m["y"]) < 1.6:
+                            en["hp"] -= 6
+                    g["enemies"] = [e for e in g["enemies"] if e["hp"] > 0]
+            g["mine_list"] = [m for m in g.get("mine_list", [])
+                              if not m.get("dead")]
 
             # ----- подъём предметов -----
             boss_alive = any(en["kind"] == "boss" for en in g["enemies"])
@@ -2002,6 +2224,10 @@ def main():
                     elif it["kind"] == "ammo":
                         g["ammo"] += 6 + 3 * data.get("perks", {}).get("ammo", 0)
                         snd["pickup"].play()
+                    elif it["kind"] == "rail":
+                        g["rail"] += 1
+                        snd["pickup"].play()
+                        g["banner"], g["banner_t"] = "РЕЛЬСОТРОН: +1", 1.5
 
             # ----- портал -----
             if portal_open and \
@@ -2113,6 +2339,8 @@ def main():
             spr_kind = en["kind"]
             if spr_kind == "boss":
                 spr_kind = "boss_" + en.get("btype", "guardian")
+            if en.get("phased") and int(t * 8) % 2 == 0:
+                continue          # призрак мерцает в фазе
             sprites.append((en["x"], en["y"], spr_kind,
                             1.7 if en["kind"] == "boss" else 1.0, 0.0))
             if en.get("elite"):
@@ -2121,7 +2349,18 @@ def main():
             sprites.append((it["x"], it["y"], it["kind"], 0.7,
                             math.sin(it["bob"] * 3) * 3))
         for b in rg.get("bullets", []):
-            sprites.append((b["x"], b["y"], "bullet", 0.35, 0.0))
+            sprites.append((b["x"], b["y"],
+                            "acid" if b.get("acid") else "bullet",
+                            0.35, 0.0))
+        for p in rg.get("puddles", []):
+            sprites.append((p["x"], p["y"], "puddle", 0.7, 0.0))
+        for m in rg.get("mine_list", []):
+            sprites.append((m["x"], m["y"], "mine", 0.45, 0.0))
+        for dc in rg.get("decals", []):
+            sprites.append((dc["x"], dc["y"], "decal", 0.5, 0.0))
+        if rg.get("terminal"):
+            sprites.append((rg["terminal"][0], rg["terminal"][1],
+                            "terminal", 0.8, 0.0))
         # портал зелёный только когда открыт; иначе (ячейки не собраны или
         # жив босс) — красный запечатанный
         p_open = rg["cells_got"] >= rg["cells_need"] and \
@@ -2381,6 +2620,20 @@ def main():
             dtx = font_sml.render("РЫВОК: " + ("готов" if dc <= 0 else f"{dc:.1f}с"),
                                   True, CYAN if dc <= 0 else DIM)
             view.blit(dtx, dtx.get_rect(topright=(W - 26, H - 92)))
+            rtx = font_sml.render(f"РЕЛСА: {g.get('rail', 0)}", True,
+                                  CYAN if g.get("rail", 0) > 0 else DIM)
+            view.blit(rtx, rtx.get_rect(topright=(W - 26, H - 112)))
+            mtx = font_sml.render(f"МИНЫ: {g.get('mines', 0)}", True,
+                                  ORANGE if g.get("mines", 0) > 0 else DIM)
+            view.blit(mtx, mtx.get_rect(topright=(W - 26, H - 132)))
+            if data.get("settings", {}).get("reload"):
+                rlx = font_sml.render(
+                    "ПЕРЕЗАРЯДКА…" if g.get("reloading", 0) > 0
+                    else f"МАГ: {g.get('mag', 8)}/8", True, YELLOW)
+                view.blit(rlx, rlx.get_rect(topright=(W - 26, H - 152)))
+            if g.get("rail_fx", 0) > 0:
+                g["rail_fx"] -= dt
+                pygame.draw.line(view, (180, 240, 255), (0, H // 2), (W, H // 2), 3)
 
             # версия игры (под миникартой)
             ver = font_sml.render(f"v{VERSION}", True, (80, 80, 110))
