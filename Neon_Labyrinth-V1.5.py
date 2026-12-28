@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NEON LABIRINT — v1.4
+NEON LABIRINT — v1.5
 3D-шутер с видом от первого лица (raycast-движок, как в Wolfenstein 3D),
 написан на чистом pygame: без картинок, без звуковых файлов, без numpy.
 
@@ -25,7 +25,7 @@ NEON LABIRINT — v1.4
 
 КАК СОБРАТЬ .EXE:
     pip install pygame-ce pyinstaller
-    pyinstaller --onefile --windowed Neon_Labyrinth-V1.4.py
+    pyinstaller --onefile --windowed Neon_Labyrinth-V1.5.py
 """
 
 import os
@@ -44,7 +44,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 # ---------- настройки ----------
-VERSION = "1.4"             # версия игры
+VERSION = "1.5"             # версия игры
 SW, SH = 480, 300          # внутреннее разрешение (v1.3: вдвое выше — менее «пиксельно»)
 SCALE = 2                  # 480*2 x 300*2 = 960x600
 W, H = SW * SCALE, SH * SCALE
@@ -61,6 +61,7 @@ _UI_SHOT = os.environ.get("NEON_UI_SHOT", "0") == "1"   # скриншоты м�
 _UI_SHOP = os.environ.get("NEON_UI_SHOP", "0") == "1"   # скриншоты магазина
 _UI_UPDATES = os.environ.get("NEON_UI_UPDATES", "0") == "1"  # скриншоты апдейт-лога
 _UI_SET = os.environ.get("NEON_UI_SETTINGS", "0") == "1"     # скриншоты настроек
+_UI_REC = os.environ.get("NEON_UI_RECORDS", "0") == "1"      # скриншоты рекордов
 _BOSS_TEST = os.environ.get("NEON_BOSS_TEST", "0") == "1"  # автотест боссов
 
 # ---------- цвета ----------
@@ -200,7 +201,18 @@ MAX_UPGRADE = 5
 
 # апдейт-лог в игре (меню → «ОБНОВЛЕНИЯ»), с v1.3; новые версии добавляем сюда
 UPDATE_LOG = [
-    ("1.4", "24.12.2026", [
+    ("1.5", "28.12.2026", [
+        "новые враги: щитовик, призрак, плевун (кислота)",
+        "босс №4 «Мираж» + вторая фаза у всех боссов",
+        "рельсотрон (Q), мины (E), перезарядка (опция)",
+        "сложность: лёгкий / нормальный / кошмар",
+        "бесконечный режим и рекорд глубины",
+        "РЕКОРДЫ: топ-10 забегов и 30 достижений",
+        "синтвейв-музыка, терминалы лора, события уровней",
+        "пауза со статистикой, маркер портала на миникарте",
+        "геймпад, апгрейды «Мины» и «Удача», авто-smooth",
+    ]),
+    ("1.4", "24.12.2026 — НЕ ВЫКЛАДЫВАЛАСЬ (вошла в 1.5)", [
         "выбор перка при повышении уровня (рогалик)",
         "рывок на Shift (перезарядка 2 с)",
         "элитные враги с 12-го уровня: жёлтое кольцо, двойной дроп",
@@ -376,7 +388,8 @@ def load_save():
 
 
 def save_save(data):
-    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET:
+    if _TEST or _SHOP_TEST or _UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET \
+            or _UI_REC:
         return          # автотесты не трогают реальный файл сохранений
     try:
         with open(os.path.join(data_dir(), SAVE_FILE), "w", encoding="utf-8") as f:
@@ -1413,6 +1426,8 @@ def main():
         state = "updates"
     elif _UI_SET:
         state = "settings"
+    elif _UI_REC:
+        state = "records"
     else:
         state = "menu"
 
@@ -3240,7 +3255,8 @@ def main():
 
         if _SHOT and frame in (30, 90):
             pygame.image.save(view, f"neon_shot_{frame}.png")
-        if (_UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET) and frame in (40, 85):
+        if (_UI_SHOT or _UI_SHOP or _UI_UPDATES or _UI_SET
+                or _UI_REC) and frame in (40, 85):
             pygame.image.save(view, f"neon_ui_{state}_{frame}.png")
 
         # ----- масштабируем логическую сцену на экран (с чёрными полями) -----
