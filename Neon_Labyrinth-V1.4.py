@@ -120,6 +120,69 @@ def _init_sounds():
                 ("shoot", "hit", "kill", "hurt", "pickup", "portal", "eshoot")}
 
 
+def make_music():
+    """процедурный синтвейв-луп (v1.5): бас-арпеджио + пэд, без файлов."""
+    try:
+        import array, io, wave
+        sr, dur = 22050, 4.0
+        bass_seq = [55.0, 55.0, 65.4, 49.0]
+        pad_ch = [(110.0, 164.8, 196.0), (130.8, 164.8, 196.0)]
+        buf = array.array("h")
+        for i in range(int(sr * dur)):
+            t = i / sr
+            step = int(t / (dur / 8)) % 8
+            f = bass_seq[step // 2]
+            v = 0.20 * math.sin(2 * math.pi * f * t)
+            if (t % (dur / 8)) < (dur / 16):
+                v += 0.07 * math.sin(2 * math.pi * f * 2 * t)
+            ch = pad_ch[(step // 4) % 2]
+            pad = 0.045 * (math.sin(2 * math.pi * ch[0] * t) +
+                           math.sin(2 * math.pi * ch[1] * t) +
+                           math.sin(2 * math.pi * ch[2] * t))
+            buf.append(int(max(-1.0, min(1.0, v + pad)) * 32000))
+        bio = io.BytesIO()
+        w = wave.open(bio, "wb")
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes(buf.tobytes()); w.close()
+        return pygame.mixer.Sound(buffer=bio.getvalue())
+    except Exception:
+        return None
+
+
+# фрагменты лора (v1.5): терминалы каждые 5 уровней
+LORE = [
+    "ЛАБИРИНТ — не тюрьма. Он — фильтр. Из выхода выходили единицы.",
+    "Хранитель не охраняет ячейки. Он собирает вас, клетка за клеткой.",
+    "Синяя метка на стене — прошлый забег. Чей? Не ваш. Пока что.",
+    "Элита — не враг. Элита — тот, кто забыл, что он игрок.",
+    "Порталы не ведут наружу. Они ведут туда, где вы ещё не были.",
+    "Кислота помнит шаги тех, кто тут тонул.",
+    "Титан спал вон там, за стеной, до того как стена появилась.",
+    "Если увидишь три фигуры — бей ту, что мерцает. Она и есть ты.",
+]
+
+
+def _roll_level_flavor(g):
+    """событие уровня + терминал лора (v1.5)."""
+    g["event"] = random.choice(["glitch", "rain", "blackout", "slow"]) \
+        if random.random() < 0.3 else None
+    g["terminal"] = None
+    if g["level"] % 5 == 0:
+        grid = g["grid"]
+        for _ in range(200):
+            fx = random.randint(1, len(grid[0]) - 2)
+            fy = random.randint(1, len(grid) - 2)
+            if grid[fy][fx] == 0 and \
+                    math.hypot(fx - g["px"], fy - g["py"]) > 6:
+                g["terminal"] = (fx + 0.5, fy + 0.5)
+                break
+    if g["event"]:
+        g["banner"] = f"УРОВЕНЬ {g['level']} — СОБЫТИЕ: " + {
+            "glitch": "ГЛИТЧ", "rain": "ДОЖДЬ", "blackout": "БЛЭКАУТ",
+            "slow": "ЗАМЕДЛЕНИЕ"}[g["event"]]
+        g["banner_t"] = 3.0
+
+
 # ---------- сохранения и прокачки ----------
 SAVE_FILE = "neon_labyrinth_save.json"
 
@@ -1285,7 +1348,8 @@ def main():
     fs_on = [True]           # полный экран по умолчанию (F11 — переключить)
     sound_on = [True]
     menu_sel = 0
-    shop_sel = 0             # выбранная строка в меню прокачек
+    shop_sel = 0
+    gp_mx = gp_my = 0.0      # геймпад (v1.5)             # выбранная строка в меню прокачек
     settings_sel = 0         # выбранная строка в настройках (v1.4)
     buy_fx = [0.0, -1]       # вспышка покупки: (время, номер строки)
     menu_rects = []          # области пунктов меню для кликов мыши
@@ -1315,8 +1379,17 @@ def main():
             if aa:
                 vs.set_at((xx, yy), (0, 0, 0, aa))
     vig_surf = pygame.transform.smoothscale(vs, (W, H))
+    blk_surf = pygame.Surface((W, H), pygame.SRCALPHA)   # блэкаут (v1.5)
+    for rr in range(120, max(W, H), 20):
+        pygame.draw.circle(blk_surf, (2, 2, 8, min(240, rr - 100)),
+                           (W // 2, H // 2 + 30), rr, 20)
 
     snd = _init_sounds()
+    MUSIC = make_music()
+    try:
+        pygame.joystick.init()
+    except Exception:
+        pass
     font_big = pygame.font.SysFont("arialblack,arial", 54, bold=True)
     font_mid = pygame.font.SysFont("arial", 27, bold=True)
     font_sml = pygame.font.SysFont("arial", 18)
@@ -1394,6 +1467,7 @@ def main():
             "xmul": DIFF.get(data.get("difficulty", "normal"), (1, 1, 1))[2],
         }
         g.update(gen_level(level))
+        _roll_level_flavor(g)
         return g
 
     g = new_game()
@@ -1412,6 +1486,8 @@ def main():
     def menu_activate(idx):
         nonlocal state, paused, g, screen, running, shop_sel, settings_sel
         if idx == 0:                       # начать игру
+            if MUSIC is not None and sound_on[0]:
+                MUSIC.play(-1)
             state, paused = "play", False
             g = new_game()
         elif idx == 1:                     # прокачка
@@ -1422,6 +1498,8 @@ def main():
             screen = apply_mode()
         elif idx == 3:                     # звук
             sound_on[0] = not sound_on[0]
+            if MUSIC is not None:
+                MUSIC.set_volume(data["settings"]["vol"] * 0.35)
             v = 1.0 if sound_on[0] else 0.0
             for s in snd.values():
                 if hasattr(s, "set_volume"):
@@ -1468,6 +1546,8 @@ def main():
             for s in snd.values():
                 if hasattr(s, "set_volume"):
                     s.set_volume(v)
+            if MUSIC is not None:
+                MUSIC.set_volume(v * 0.35)
         elif i == 2:
             stg["shake"] = not stg["shake"]
         elif i == 3:
@@ -1499,6 +1579,7 @@ def main():
         for k in ("grid", "gw", "gh", "portal", "cells", "cells_need", "cells_got",
                   "enemies"):
             g[k] = lvl[k]
+        _roll_level_flavor(g)
         snd["portal"].play()
         if g["score"] > data["hiscore"]:
             data["hiscore"] = g["score"]
@@ -1930,6 +2011,24 @@ def main():
                 if e.key == pygame.K_r and state in ("play", "over"):
                     state, paused = "play", False
                     g = new_game()
+            elif e.type == pygame.JOYBUTTONDOWN:
+                if state == "play" and not paused:
+                    if e.button == 0:
+                        shoot()
+                    elif e.button == 2:
+                        fire_rail()
+                    elif e.button == 3:
+                        place_mine()
+                if e.button == 7 and state == "play":
+                    paused = not paused
+            elif e.type == pygame.JOYAXISMOTION and state == "play" \
+                    and not paused:
+                if e.axis in (2, 3):
+                    g["ang"] += e.value * 0.045
+                elif e.axis == 0:
+                    gp_mx = e.value
+                elif e.axis == 1:
+                    gp_my = e.value
             elif e.type == pygame.MOUSEMOTION and state in ("menu", "shop"):
                 # наведение мыши — пункт меню / строка магазина подсвечивается
                 sw3, sh3 = screen.get_size()
@@ -2036,7 +2135,7 @@ def main():
                     g["px"], g["py"] = g["portal"][0] - 0.35, g["portal"][1]
             else:
                 # ----- управление -----
-                spd = g["spd"]                 # скорость от прокачки
+                spd = g["spd"] * (0.75 if g.get("event") == "slow" else 1.0)
                 strafe = g["spd"] * 0.8
                 dx, dy = math.cos(g["ang"]), math.sin(g["ang"])
                 mx = my = 0.0
@@ -2052,6 +2151,9 @@ def main():
                 if keys[pygame.K_d]:
                     mx += -dy * strafe
                     my += dx * strafe
+                if abs(gp_mx) > 0.2 or abs(gp_my) > 0.2:
+                    mx += (dx * -gp_my + -dy * gp_mx) * spd
+                    my += (dy * -gp_my + dx * gp_mx) * spd
                 if keys[pygame.K_LEFT]:
                     g["ang"] -= 2.6 * dt
                 if keys[pygame.K_RIGHT]:
@@ -2137,7 +2239,8 @@ def main():
                     tx = (g["px"] - ex) / (d or 1)
                     ty = (g["py"] - ey) / (d or 1)
                     sp = st["speed"] * en.get("spd_mul", 1.0) \
-                        * g.get("smul", 1.0)
+                        * g.get("smul", 1.0) \
+                        * (0.75 if g.get("event") == "slow" else 1.0)
                     btype = en.get("btype", "guardian")
                     if en.get("dash", 0.0) > 0:          # рывок охотника
                         en["dash"] -= dt
@@ -2331,6 +2434,12 @@ def main():
             boss_alive = any(en["kind"] == "boss" for en in g["enemies"])
             # портал заблокирован, пока жив босс (уровни, кратные 10)
             portal_open = g["cells_got"] >= g["cells_need"] and not boss_alive
+            g["lore_t"] = max(0.0, g.get("lore_t", 0.0) - dt)
+            if g.get("terminal") and g["lore_t"] <= 0 and \
+                    math.hypot(g["terminal"][0] - g["px"],
+                               g["terminal"][1] - g["py"]) < 0.8:
+                g["lore_t"] = 6.0
+                snd["pickup"].play()
             for it in list(g["cells"]):
                 it["bob"] += dt
                 d = math.hypot(it["x"] - g["px"], it["y"] - g["py"])
@@ -2555,7 +2664,10 @@ def main():
 
         # ----- апскейл + тряска -----
         # сглаженный апскейл: картинка без рваных пикселей (запрос v1.3)
-        big = pygame.transform.smoothscale(world, (W, H))
+        if data.get("settings", {}).get("smooth"):
+            big = pygame.transform.smoothscale(world, (W, H))
+        else:
+            big = pygame.transform.scale(world, (W, H))
         k_sh = 1.0 if data.get("settings", {}).get("shake", True) else 0.0
         shx = random.uniform(-rg["shake"], rg["shake"]) * k_sh \
             if rg["shake"] > 0.5 else 0
@@ -2618,6 +2730,15 @@ def main():
                     pygame.draw.circle(mpanel,
                                        YELLOW if en.get("elite") else RED,
                                        (exm, eym), 2)
+            pxm = int((g["portal"][0] - g["px"] + rad) * cell_px)
+            pym = int((g["portal"][1] - g["py"] + rad) * cell_px)
+            if 0 <= pxm < msize and 0 <= pym < msize:
+                if int(t * 3) % 2 == 0:
+                    pygame.draw.circle(mpanel, GREEN, (pxm, pym), 3)
+            else:
+                ax = max(6, min(msize - 7, pxm))
+                ay = max(6, min(msize - 7, pym))
+                pygame.draw.circle(mpanel, (60, 200, 120, 160), (ax, ay), 3)
             for it in g["cells"]:
                 if it["kind"] == "cell":
                     pygame.draw.circle(mpanel, CYAN,
@@ -2754,6 +2875,23 @@ def main():
             dtx = font_sml.render("РЫВОК: " + ("готов" if dc <= 0 else f"{dc:.1f}с"),
                                   True, CYAN if dc <= 0 else DIM)
             view.blit(dtx, dtx.get_rect(topright=(W - 26, H - 92)))
+            if rg.get("event") == "rain":
+                for _ in range(60):
+                    rx0 = random.randint(0, W - 2)
+                    ry0 = random.randint(0, H - 15)
+                    pygame.draw.line(view, (140, 180, 220, 90),
+                                     (rx0, ry0), (rx0 - 3, ry0 + 14), 1)
+            elif rg.get("event") == "glitch" and int(t * 10) % 3 == 0:
+                for _ in range(4):
+                    gy0 = random.randint(0, H - 4)
+                    pygame.draw.rect(view, (random.randint(0, 200), 230, 255, 60),
+                                     (0, gy0, W, random.randint(1, 4)))
+            elif rg.get("event") == "blackout":
+                view.blit(blk_surf, (0, 0))
+            if g.get("lore_t", 0) > 0:
+                lp = font_sml.render(
+                    LORE[(g["level"] // 5 - 1) % len(LORE)], True, GREEN)
+                view.blit(lp, lp.get_rect(center=(W // 2, H - 60)))
             rtx = font_sml.render(f"РЕЛСА: {g.get('rail', 0)}", True,
                                   CYAN if g.get("rail", 0) > 0 else DIM)
             view.blit(rtx, rtx.get_rect(topright=(W - 26, H - 112)))
@@ -3050,7 +3188,15 @@ def main():
             ui = pygame.Surface((W, H), pygame.SRCALPHA)
             draw_panel(ui, W // 2 - 230, H // 2 - 10, 460, 128,
                        border=(90, 120, 170))
+            draw_panel(ui, W // 2 - 230, H // 2 + 130, 460, 64,
+                       fill=(8, 10, 22, 210), border=(58, 64, 96))
             view.blit(ui, (0, 0))
+            acc0 = int(100 * g["hits"] / g["shots"]) if g["shots"] else 0
+            pst = font_sml.render(
+                f"время {int(g['time'] // 60)}:{int(g['time'] % 60):02d}   "
+                f"счёт {g['score']}   убийств {g['kills']}   точность {acc0}%",
+                True, (175, 180, 205))
+            view.blit(pst, pst.get_rect(center=(W // 2, H // 2 + 162)))
             for li, ln in enumerate(["Esc / P — продолжить",
                                      "M — в главное меню",
                                      "R — начать заново"]):
