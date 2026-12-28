@@ -316,13 +316,18 @@ ENEMY_STATS = {
     "kamikaze": {"hp": 2, "speed": 2.3, "dmg": 26, "r": 0.30, "points": 150, "xp": 15},
     "sniper":  {"hp": 3, "speed": 0.7, "dmg": 14, "r": 0.30, "points": 200, "xp": 20},
     "splitter": {"hp": 4, "speed": 1.2, "dmg": 10, "r": 0.34, "points": 180, "xp": 20},
-    "boss":    {"hp": 30, "speed": 1.3, "dmg": 30, "r": 0.55, "points": 1000, "xp": 200},
+    "shielder": {"hp": 4, "speed": 1.0, "dmg": 14, "r": 0.34, "points": 250, "xp": 20},
+    "phantom":  {"hp": 3, "speed": 1.2, "dmg": 16, "r": 0.30, "points": 250, "xp": 20},
+    "spitter":  {"hp": 3, "speed": 0.8, "dmg": 12, "r": 0.32, "points": 220, "xp": 18},
+    "boss":     {"hp": 30, "speed": 1.3, "dmg": 30, "r": 0.55, "points": 1000, "xp": 200},
+    "mirage_clone": {"hp": 1, "speed": 0.0, "dmg": 0, "r": 0.50, "points": 10, "xp": 0},
 }
 # вариации боссов: страж (10 ур.) → охотник (20) → титан (30), цикл с ростом HP
 BOSS_VARIANTS = {
     "guardian": {},
     "hunter": {"speed": 1.8, "dmg": 26, "points": 1200},
     "titan":  {"speed": 0.9, "dmg": 34, "points": 1500},
+    "mirage": {"speed": 1.2, "dmg": 30, "points": 1800, "xp": 300},
 }
 
 # перки на выбор при повышении уровня (v1.4): (id, имя, описание); стакаются,
@@ -413,7 +418,13 @@ def gen_level(level):
             kind = "sniper"
         elif level >= 6 and r < 0.51:
             kind = "splitter"
-        elif r < min(0.5, 0.12 + 0.07 * level):
+        elif level >= 7 and r < 0.60:
+            kind = "shielder"
+        elif level >= 8 and r < 0.68:
+            kind = "phantom"
+        elif level >= 9 and r < 0.75:
+            kind = "spitter"
+        elif r < min(0.85, 0.12 + 0.07 * level):
             kind = "shooter"
         else:
             kind = "crawler"
@@ -425,6 +436,11 @@ def gen_level(level):
             "wdx": random.uniform(-1, 1), "wdy": random.uniform(-1, 1),
             "shoot_t": random.uniform(1.0, 2.5), "atk_t": 0.0,
         }
+        if kind == "shielder":
+            en["shield"] = 4
+        if kind == "phantom":
+            en["ph_t"] = random.uniform(1.5, 3.0)
+        st = ENEMY_STATS[kind]
         if level >= 12 and random.random() < 0.15:
             # элита (v1.4): жёлтое кольцо, быстрее и крепче, двойной дроп
             en["elite"] = True
@@ -442,8 +458,8 @@ def gen_level(level):
             cand3 = [f for f in floors if f != far and f not in used]
         if cand3:
             bx, by = random.choice(cand3)
-            bidx = (level // 10 - 1) % 3     # страж(10) → охотник(20) → титан(30)
-            btype = ("guardian", "hunter", "titan")[bidx]
+            bidx = (level // 10 - 1) % 4   # страж→охотник→титан→мираж
+            btype = ("guardian", "hunter", "titan", "mirage")[bidx]
             bhp = 24 + 6 * (level // 10)      # 30 HP на 10-м, 36 на 20-м, 42 на 30-м
             enemies.append({
                 "kind": "boss", "btype": btype, "x": bx + 0.5, "y": by + 0.5,
